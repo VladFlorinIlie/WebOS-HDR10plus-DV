@@ -14,8 +14,10 @@
 #     a setting toggle or update, HDR10+ automatically re-merges on top.
 #
 # Modes (env vars):
-#   (default)           Apply / merge registry and start coexistence watcher
+#   (default)           Apply / merge registry (starts watcher only if opted in)
 #   HDR_CHECK=1         Read-only preflight / status probe
+#   HDR_SYNC=1          Manual resync: re-discover active plugins & rebuild merged registry
+#   HDR_WATCHER=on|off  Enable or disable the optional background auto-resync watcher (default: off)
 #   HDR_DISABLE=1       Stop watcher, detach our registry bind (restoring dts25 if active)
 #   HDR_UNINSTALL=1     Disable + restore app-hdr configd + remove hook & state
 #   HDR_APPHDR=on|off   Toggle "Advertise HDR10+ to apps" configd override
@@ -33,6 +35,7 @@ HDR_INIT=$HDR_DIR/init_hdr10plusdv.sh
 HDR_HOOK=${HDR_HOOK:-/var/lib/webosbrew/init.d/z_hdr10plusdv}
 HDR_PAUSED=$HDR_DIR/paused
 HDR_PEAK_FILE=$HDR_DIR/peak-source
+HDR_WATCHER_FLAG=$HDR_DIR/watcher.enabled
 HDR_APPHDR_FLAG=$HDR_DIR/apphdr.enabled
 HDR_APPHDR_LAST=$HDR_DIR/apphdr.last
 HDR_APPHDR_LOG=$HDR_DIR/apphdr.log
@@ -41,7 +44,10 @@ HDR_APPHDR_ORIG=$HDR_DIR/apphdr.orig
 HDR_RUN=${HDR_RUN:-/run/hdr10plusdv}
 HDR_REG_LIVE=$HDR_RUN/registry.bin
 HDR_REG_NEW=$HDR_RUN/registry.new
+HDR_LOCK=$HDR_RUN/scan.lock
 HDR_WATCH_PID=$HDR_RUN/watcher.pid
+HDR_WATCH_GEN=$HDR_RUN/watcher.gen
+HDR_WATCH_INTERVAL=${HDR_WATCH_INTERVAL:-15}
 HDR_PLUGIN_LOG=$HDR_RUN/plugin.log
 HDR_BOOT_LOG=${HDR_BOOT_LOG:-/tmp/hdr10plusdv.log}
 
@@ -156,7 +162,17 @@ hdr_refresh_media_workers() (
   done
 )
 
+hdr_watcher_is_running() {
+  [ -f "$HDR_WATCH_PID" ] || return 1
+  wpid=$(cat "$HDR_WATCH_PID" 2>/dev/null)
+  case "$wpid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -d "/proc/$wpid" ] && grep -q hdr10plusdv "/proc/$wpid/cmdline" 2>/dev/null
+}
+
 hdr_watcher_stop() {
+  rm -f "$HDR_WATCH_GEN"
   if [ -f "$HDR_WATCH_PID" ]; then
     wpid=$(cat "$HDR_WATCH_PID" 2>/dev/null)
     case "$wpid" in
@@ -171,7 +187,73 @@ hdr_watcher_stop() {
   fi
 }
 
-hdr_scan_and_bind() {
+hdr_lock_acquire() {
+  mkdir -p "$HDR_RUN" || { hdr_log "ERROR: cannot create $HDR_RUN"; return 1; }
+  tries=0
+  while ! mkdir "$HDR_LOCK" 2>/dev/null; do
+    lpid=$(cat "$HDR_LOCK/pid" 2>/dev/null)
+    case "$lpid" in
+      ''|*[!0-9]*)
+        if [ "$tries" -ge 2 ]; then
+          rm -rf "$HDR_LOCK" 2>/dev/null || true
+          continue
+        fi
+        ;;
+      *)
+        if [ ! -d "/proc/$lpid" ]; then
+          rm -rf "$HDR_LOCK" 2>/dev/null || true
+          continue
+        fi
+        ;;
+    esac
+    tries=$((tries + 1))
+    if [ "$tries" -ge 20 ]; then
+      hdr_log "ERROR: timed out waiting for registry lock $HDR_LOCK (pid=${lpid:-unknown})"
+      return 1
+    fi
+    sleep 1
+  done
+  echo $$ > "$HDR_LOCK/pid" 2>/dev/null || true
+  return 0
+}
+
+hdr_lock_release() {
+  rm -rf "$HDR_LOCK" 2>/dev/null || true
+}
+
+hdr_path_contains() {
+  case ":$1:" in
+    *":$2:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Discover any third-party GStreamer plugin directories referenced in the
+# currently active registry ($REG) so non-stock plugins beyond dts_restore_plus
+# are also preserved across Apply / Resync.
+hdr_collect_extra_plugin_dirs() {
+  EXTRA_PLUGINS=0
+  [ -r "$REG" ] || return 0
+  hdr_real_plugins=$(hdr_realpath "$HDR_PLUGINS")
+  extra_dirs=$(LC_ALL=C tr -c 'A-Za-z0-9._/@+-' '\n' < "$REG" 2>/dev/null |
+    grep -E '^/.+/lib[^/]+\.so$' | sed 's|/[^/]*$||' | sort -u)
+  [ -n "$extra_dirs" ] || return 0
+  for d in $extra_dirs; do
+    [ -d "$d" ] || continue
+    case "$d" in
+      /lib|/usr/lib|/lib/*-linux-*|/usr/lib/*-linux-*) continue ;;
+    esac
+    rp=$(hdr_realpath "$d")
+    [ "$d" = "$HDR_PLUGINS" ] || [ "$rp" = "$hdr_real_plugins" ] && continue
+    hdr_path_contains "$scan_path" "$d" && continue
+    hdr_path_contains "$scan_path" "$rp" && continue
+    scan_path="$scan_path:$d"
+    EXTRA_PLUGINS=$((EXTRA_PLUGINS + 1))
+    hdr_log "discovered extra plugin dir from live registry: $d"
+  done
+}
+
+_hdr_scan_and_bind_locked() {
   mkdir -p "$HDR_RUN" || { hdr_log "ERROR: cannot create $HDR_RUN"; return 1; }
   chmod 755 "$HDR_RUN" 2>/dev/null || true
   # Ensure plugin log is a regular file writable by non-root media pipeline workers.
@@ -195,6 +277,7 @@ hdr_scan_and_bind() {
       [ -d "$DTS_HOME/dts25/libs" ] && scan_ld="$scan_ld:$DTS_HOME/dts25/libs"
     fi
   fi
+  hdr_collect_extra_plugin_dirs
   scan_path="$scan_path:$HDR_PLUGINS"
 
   rm -f "$HDR_REG_NEW"
@@ -204,7 +287,7 @@ hdr_scan_and_bind() {
     GST_PLUGIN_PATH_1_0="$scan_path" \
     GST_REGISTRY_FORK=no GST_REGISTRY_UPDATE=yes \
       timeout 35 "$GST_INSPECT" >/dev/null 2>>"$HDR_BOOT_LOG" || {
-        hdr_log "ERROR: merged registry scan failed (dts25=$DTS_ACTIVE)"
+        hdr_log "ERROR: merged registry scan failed (dts25=$DTS_ACTIVE, extra=$EXTRA_PLUGINS)"
         rm -f "$HDR_REG_NEW"
         return 1
       }
@@ -213,7 +296,7 @@ hdr_scan_and_bind() {
     GST_PLUGIN_PATH_1_0="$scan_path" \
     GST_REGISTRY_FORK=no GST_REGISTRY_UPDATE=yes \
       timeout 35 "$GST_INSPECT" >/dev/null 2>>"$HDR_BOOT_LOG" || {
-        hdr_log "ERROR: standalone registry scan failed"
+        hdr_log "ERROR: standalone registry scan failed (extra=$EXTRA_PLUGINS)"
         rm -f "$HDR_REG_NEW"
         return 1
       }
@@ -269,33 +352,57 @@ hdr_scan_and_bind() {
     return 1
   fi
 
-  hdr_log "registry bound (hdr10plusparse=ok, dts25=$DTS_ACTIVE, fel=$DTS_FEL)"
+  hdr_log "registry bound (hdr10plusparse=ok, dts25=$DTS_ACTIVE, fel=$DTS_FEL, extra=$EXTRA_PLUGINS)"
   hdr_refresh_media_workers
   return 0
+}
+
+hdr_scan_and_bind() {
+  hdr_lock_acquire || return 1
+  _hdr_scan_and_bind_locked
+  rc=$?
+  hdr_lock_release
+  return "$rc"
 }
 
 hdr_watcher_start() {
   hdr_watcher_stop
   mkdir -p "$HDR_RUN"
+  wgen="$$-$(date +%s)"
+  echo "$wgen" > "$HDR_WATCH_GEN"
   (
-    echo $$ > "$HDR_WATCH_PID"
-    # Watch for dts_restore_plus updating or toggling the registry bind-mount.
-    while [ -f "$HDR_WATCH_PID" ] && [ "$(cat "$HDR_WATCH_PID" 2>/dev/null)" = "$$" ]; do
-      sleep 5
-      [ -e "$HDR_HOOK" ] || break
+    spid=""
+    trap '[ -n "$spid" ] && kill "$spid" 2>/dev/null; exit 0' TERM INT
+    # Optional background watcher: re-merges if another plugin replaces $REG.
+    while [ -f "$HDR_WATCHER_FLAG" ] &&
+          [ "$(cat "$HDR_WATCH_GEN" 2>/dev/null)" = "$wgen" ]; do
+      sleep "$HDR_WATCH_INTERVAL" &
+      spid=$!
+      wait "$spid" 2>/dev/null || true
+      spid=""
+      [ -e "$HDR_HOOK" ] && [ -f "$HDR_WATCHER_FLAG" ] &&
+        [ "$(cat "$HDR_WATCH_GEN" 2>/dev/null)" = "$wgen" ] || break
       if ! hdr_is_our_reg_mounted; then
-        # Wait briefly so any concurrent dts_restore_plus Apply finishes cleanly.
-        sleep 2
-        if ! hdr_is_our_reg_mounted && [ -e "$HDR_HOOK" ]; then
-          hdr_log "watcher: registry changed externally (dts_restore_plus update/toggle); re-merging"
+        # Wait briefly so any concurrent plugin Apply finishes cleanly.
+        sleep 2 &
+        spid=$!
+        wait "$spid" 2>/dev/null || true
+        spid=""
+        if ! hdr_is_our_reg_mounted && [ -e "$HDR_HOOK" ] && [ -f "$HDR_WATCHER_FLAG" ] &&
+           [ "$(cat "$HDR_WATCH_GEN" 2>/dev/null)" = "$wgen" ]; then
+          hdr_log "watcher: registry changed externally; re-merging"
           hdr_scan_and_bind || true
         fi
       fi
     done
+    if [ "$(cat "$HDR_WATCH_GEN" 2>/dev/null)" = "$wgen" ]; then
+      rm -f "$HDR_WATCH_PID" "$HDR_WATCH_GEN"
+    fi
   ) </dev/null >/dev/null 2>&1 &
+  echo "$!" > "$HDR_WATCH_PID"
 }
 
-# --- Advertise HDR10+ to apps (opt-in, live configd override, mirrors DTS Enabler) ---
+# --- Advertise HDR10+ to apps (opt-in, live configd override) ---
 hdr_apphdr_record() {
   ts=$(date +%s)
   line="$ts $1 $2"
@@ -304,6 +411,16 @@ hdr_apphdr_record() {
   echo "$line" >> "$HDR_APPHDR_LOG"
   tail -n 50 "$HDR_APPHDR_LOG" > "$HDR_APPHDR_LOG.tmp" 2>/dev/null &&
     mv -f "$HDR_APPHDR_LOG.tmp" "$HDR_APPHDR_LOG" 2>/dev/null || true
+}
+
+hdr_apphdr_orig_val() {
+  key="$1"
+  if [ -f "$HDR_APPHDR_ORIG" ] &&
+     grep -Eq "\"$key\"[[:space:]]*:[[:space:]]*true" "$HDR_APPHDR_ORIG" 2>/dev/null; then
+    echo "true"
+  else
+    echo "false"
+  fi
 }
 
 hdr_apphdr_apply() {
@@ -315,7 +432,7 @@ hdr_apphdr_apply() {
       orig=$(script -q -e -c \
         'luna-send -n 1 luna://com.webos.service.config/getConfigs '\''{"configNames":["tv.model.supportHDR10Plus","tv.config.supportHDR10Plus"]}'\''' \
         /dev/null 2>/dev/null | tr -d '\r\n')
-      echo "$orig" > "$HDR_APPHDR_ORIG"
+      [ -n "$orig" ] && echo "$orig" > "$HDR_APPHDR_ORIG"
     fi
     reply=$(script -q -e -c \
       'luna-send -n 1 luna://com.webos.service.config/setConfigs '\''{"configs":{"tv.model.supportHDR10Plus":true,"tv.config.supportHDR10Plus":true}}'\''' \
@@ -335,15 +452,33 @@ hdr_apphdr_apply() {
     fi
   else
     rm -f "$HDR_APPHDR_FLAG"
-    # Reset our keys to false via configd without touching tv.model.edidType or other keys.
+    orig_model=$(hdr_apphdr_orig_val "tv.model.supportHDR10Plus")
+    orig_config=$(hdr_apphdr_orig_val "tv.config.supportHDR10Plus")
+    # Restore captured original values (false on stock LG TVs) without touching other keys.
     reply=$(script -q -e -c \
-      'luna-send -n 1 luna://com.webos.service.config/setConfigs '\''{"configs":{"tv.model.supportHDR10Plus":false,"tv.config.supportHDR10Plus":false}}'\''' \
+      "luna-send -n 1 luna://com.webos.service.config/setConfigs '{\"configs\":{\"tv.model.supportHDR10Plus\":$orig_model,\"tv.config.supportHDR10Plus\":$orig_config}}'" \
       /dev/null 2>/dev/null | tr -d '\r\n')
-    hdr_apphdr_record "off" "configd HDR10+ flags restored"
-    hdr_log "apphdr: restored via configd setConfigs"
+    rm -f "$HDR_APPHDR_ORIG"
+    hdr_apphdr_record "off" "configd HDR10+ flags restored (model=$orig_model,config=$orig_config)"
+    hdr_log "apphdr: restored via configd setConfigs (model=$orig_model,config=$orig_config)"
     echo "APPHDR=off"
     return 0
   fi
+}
+
+hdr_apphdr_boot_apply() {
+  hdr_apphdr_apply on >/dev/null 2>&1 && return 0
+  # configd may not be ready yet during early init.d boot; retry briefly in background.
+  retry_delay=${HDR_APPHDR_RETRY_DELAY:-5}
+  (
+    i=0
+    while [ "$i" -lt 6 ] && [ -f "$HDR_APPHDR_FLAG" ]; do
+      sleep "$retry_delay"
+      [ -f "$HDR_APPHDR_FLAG" ] || break
+      hdr_apphdr_apply on >/dev/null 2>&1 && break
+      i=$((i + 1))
+    done
+  ) </dev/null >/dev/null 2>&1 &
 }
 
 # --- Handle explicit control modes ---
@@ -383,6 +518,48 @@ elif [ "${HDR_PAUSE:-}" = "off" ]; then
   exit 0
 fi
 
+if [ "${HDR_WATCHER:-}" = "on" ]; then
+  mkdir -p "$HDR_DIR"
+  : > "$HDR_WATCHER_FLAG"
+  if [ -e "$HDR_HOOK" ] && [ -s "$HDR_SO" ]; then
+    hdr_watcher_start
+  fi
+  hdr_log "auto-resync watcher enabled (interval=${HDR_WATCH_INTERVAL}s)"
+  echo "WATCHER=on"
+  exit 0
+elif [ "${HDR_WATCHER:-}" = "off" ]; then
+  rm -f "$HDR_WATCHER_FLAG"
+  hdr_watcher_stop
+  hdr_log "auto-resync watcher disabled"
+  echo "WATCHER=off"
+  exit 0
+fi
+
+if [ "${HDR_SYNC:-0}" = 1 ]; then
+  hdr_hb_permission
+  if [ ! -s "$HDR_SO" ]; then
+    echo "SYNCED=fail"
+    echo "REASON=Plugin not installed yet — tap Turn On / Apply first"
+    exit 1
+  fi
+  if hdr_scan_and_bind; then
+    if [ -f "$HDR_WATCHER_FLAG" ] && [ -e "$HDR_HOOK" ]; then
+      hdr_watcher_start
+    else
+      hdr_watcher_stop
+    fi
+    echo "SYNCED=ok"
+    echo "DTS25_ACTIVE=$DTS_ACTIVE"
+    echo "DTS25_FEL=$DTS_FEL"
+    echo "EXTRA_PLUGINS=${EXTRA_PLUGINS:-0}"
+    exit 0
+  else
+    echo "SYNCED=fail"
+    echo "REASON=Merged GStreamer registry resync failed; check $HDR_BOOT_LOG"
+    exit 1
+  fi
+fi
+
 if [ "${HDR_CHECK:-0}" = 1 ]; then
   hdr_detect_dts25
   gst_ver=$(hdr_gst_version)
@@ -397,6 +574,8 @@ if [ "${HDR_CHECK:-0}" = 1 ]; then
   echo "REGISTERED=$(GST_REGISTRY_FORK=no "$GST_INSPECT" hdr10plusparse >/dev/null 2>&1 && echo 1 || echo 0)"
   echo "PAUSED=$([ -f "$HDR_PAUSED" ] && echo 1 || echo 0)"
   echo "PEAK=$(cat "$HDR_PEAK_FILE" 2>/dev/null || echo auto)"
+  echo "WATCHER_FLAG=$([ -f "$HDR_WATCHER_FLAG" ] && echo 1 || echo 0)"
+  echo "WATCHER_RUNNING=$(hdr_watcher_is_running && echo 1 || echo 0)"
   echo "APPHDR_FLAG=$([ -f "$HDR_APPHDR_FLAG" ] && echo 1 || echo 0)"
   echo "APPHDR_LAST=$(head -n1 "$HDR_APPHDR_LAST" 2>/dev/null)"
   echo "DTS25_ACTIVE=$DTS_ACTIVE"
@@ -448,6 +627,7 @@ if [ "${HDR_DISABLE:-0}" = 1 ] || [ "${HDR_UNINSTALL:-0}" = 1 ]; then
     fi
   fi
   rm -f "$HDR_REG_LIVE" "$HDR_REG_NEW"
+  hdr_lock_release
   if [ "${HDR_UNINSTALL:-0}" = 1 ]; then
     [ -f "$HDR_APPHDR_FLAG" ] && hdr_apphdr_apply off >/dev/null 2>&1 || true
     rm -rf "$HDR_DIR" "$HDR_RUN"
@@ -483,14 +663,19 @@ case "$gst_ver" in
 esac
 
 if [ -f "$HDR_APPHDR_FLAG" ]; then
-  hdr_apphdr_apply on >/dev/null 2>&1 || true
+  hdr_apphdr_boot_apply
 fi
 
 if hdr_scan_and_bind; then
-  hdr_watcher_start
+  if [ -f "$HDR_WATCHER_FLAG" ]; then
+    hdr_watcher_start
+  else
+    hdr_watcher_stop
+  fi
   echo "APPLIED=ok"
   echo "DTS25_ACTIVE=$DTS_ACTIVE"
   echo "DTS25_FEL=$DTS_FEL"
+  echo "EXTRA_PLUGINS=${EXTRA_PLUGINS:-0}"
   exit 0
 else
   echo "REFUSED=registry"

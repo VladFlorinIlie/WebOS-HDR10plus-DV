@@ -1,6 +1,6 @@
 {
   "id": "io.github.hdr10plusdv",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "vendor": "webos-hdr10plus-dv",
   "type": "web",
   "main": "index.html",

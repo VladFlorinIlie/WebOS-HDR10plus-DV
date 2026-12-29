@@ -3,7 +3,7 @@
 # Coexists cleanly with josippapez/dts_restore_plus (DTS Enabler).
 #
 # Usage (as root on the TV):
-#   sh install.sh [--apphdr] [--peak auto|maxscl|histogram|histogram99|luma]
+#   sh install.sh [--apphdr] [--watcher] [--peak auto|maxscl|histogram|histogram99|luma]
 set -e
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -12,18 +12,20 @@ HDR_PLUGINS=$HDR_DIR/plugins
 HDR_HOOK=/var/lib/webosbrew/init.d/z_hdr10plusdv
 
 APPHDR=0
+WATCHER=0
 PEAK=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --apphdr) APPHDR=1 ;;
+    --watcher) WATCHER=1 ;;
     --peak)
       [ $# -ge 2 ] || { echo "ERROR: --peak requires a value" >&2; exit 1; }
       shift
       PEAK="$1"
       ;;
     --help|-h)
-      echo "Usage: sh install.sh [--apphdr] [--peak auto|maxscl|histogram|histogram99|luma]"
+      echo "Usage: sh install.sh [--apphdr] [--watcher] [--peak auto|maxscl|histogram|histogram99|luma]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -60,6 +62,10 @@ ln -sf "$HDR_DIR/init_hdr10plusdv.sh" "$HDR_HOOK"
 
 if [ -n "$PEAK" ]; then
   HDR_PEAK="$PEAK" sh "$HDR_DIR/init_hdr10plusdv.sh"
+fi
+
+if [ "$WATCHER" = 1 ]; then
+  HDR_WATCHER=on sh "$HDR_DIR/init_hdr10plusdv.sh"
 fi
 
 if [ "$APPHDR" = 1 ]; then

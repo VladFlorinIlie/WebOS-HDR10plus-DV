@@ -15,6 +15,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/out}"
 GLIBC_CEILING=2.35
+APP_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/app/appinfo.json" | head -n1)"
+PLUGIN_VERSION="${APP_VERSION:-1.0.0}-webos"
 mkdir -p "$OUT"
 
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -31,6 +33,7 @@ $OCI run --rm -i \
   -v "$HERE/test":/test:ro \
   -v "$OUT":/out \
   -e GLIBC_CEILING="$GLIBC_CEILING" \
+  -e PLUGIN_VERSION="$PLUGIN_VERSION" \
   debian:12-slim /bin/bash -euo pipefail -s <<'CONTAINER_EOF'
 export DEBIAN_FRONTEND=noninteractive
 SNAPSHOT=20250601T000000Z
@@ -55,14 +58,14 @@ trap 'exec >&- 2>&-; wait $TEE' EXIT
 export PKG_CONFIG_LIBDIR=/usr/lib/arm-linux-gnueabi/pkgconfig:/usr/share/pkgconfig
 so=/out/libgsthdr10plusdv.so
 
-echo "=== hdr10plusparse for LG webOS 25 & 26 (GStreamer 1.24, armel soft-float) ==="
+echo "=== hdr10plusparse $PLUGIN_VERSION for LG webOS 25 & 26 (GStreamer 1.24, armel soft-float) ==="
 echo "toolchain: $(arm-linux-gnueabi-gcc --version | head -1)"
 echo "gstreamer headers: $(pkg-config --modversion gstreamer-1.0), glib $(pkg-config --modversion glib-2.0)"
 
 arm-linux-gnueabi-gcc -march=armv7-a -mfloat-abi=softfp -mfpu=neon -shared -fPIC -O2 -std=gnu11 \
   -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Werror -fvisibility=hidden \
   -ffile-prefix-map=/plugin=. \
-  -DVERSION='"1.0.0-webos"' \
+  -DVERSION="\"$PLUGIN_VERSION\"" \
   -DPACKAGE='"webos-hdr10plus-dv"' \
   -DGST_PACKAGE_NAME='"webOS HDR10+ to Dolby Vision"' \
   -DGST_PACKAGE_ORIGIN='"https://github.com/webos-hdr10plus-dv"' \

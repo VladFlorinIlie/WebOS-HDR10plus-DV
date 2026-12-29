@@ -6,15 +6,17 @@
       "name": "io.github.hdr10plusdv.service",
       "description": "Manage the HDR10+ to Dolby Vision Profile 8.1 GStreamer plugin and runtime registry.",
       "commands": [
-        { "name": "status",    "description": "Read TV identity, plugin state, and recent logs" },
-        { "name": "enable",    "description": "Stage plugin & boot hook, build runtime GStreamer registry, and start watcher" },
-        { "name": "disable",   "description": "Stop watcher and unmount runtime GStreamer registry" },
-        { "name": "uninstall", "description": "Disable, restore optional capability flags, and remove all state files" },
-        { "name": "selftest",  "description": "Verify hdr10plusparse is registered in the live GStreamer registry" },
-        { "name": "setPeak",   "description": "Set HDR10+ peak brightness source" },
-        { "name": "setAppHdr", "description": "Toggle configd HDR10+ capability advertisement for apps" },
-        { "name": "setPaused", "description": "Pause or resume conversion without unmounting registry" },
-        { "name": "logs",      "description": "Return tail of plugin and boot logs" }
+        { "name": "status",     "description": "Read TV identity, plugin state, and recent logs" },
+        { "name": "enable",     "description": "Stage plugin & boot hook and build runtime GStreamer registry" },
+        { "name": "sync",       "description": "Manually re-discover active plugins and rebuild the merged GStreamer registry" },
+        { "name": "disable",    "description": "Stop watcher and unmount runtime GStreamer registry" },
+        { "name": "uninstall",  "description": "Disable, restore optional capability flags, and remove all state files" },
+        { "name": "selftest",   "description": "Verify hdr10plusparse is registered in the live GStreamer registry" },
+        { "name": "setPeak",    "description": "Set HDR10+ peak brightness source" },
+        { "name": "setWatcher", "description": "Enable or disable the optional background auto-resync watcher" },
+        { "name": "setAppHdr",  "description": "Toggle configd HDR10+ capability advertisement for apps" },
+        { "name": "setPaused",  "description": "Pause or resume conversion without unmounting registry" },
+        { "name": "logs",       "description": "Return tail of plugin and boot logs" }
       ]
     }
   ]

@@ -164,6 +164,8 @@ service.register("status", function (message) {
       registered: kv.REGISTERED === "1",
       paused: kv.PAUSED === "1",
       peak: kv.PEAK || "auto",
+      watcher: kv.WATCHER_FLAG === "1",
+      watcherRunning: kv.WATCHER_RUNNING === "1",
       appHdr: kv.APPHDR_FLAG === "1",
       appHdrLast: kv.APPHDR_LAST || "",
       dts25Active: kv.DTS25_ACTIVE === "1",
@@ -200,12 +202,40 @@ service.register("enable", function (message) {
         returnValue: true,
         applied: true,
         dts25Active: kv.DTS25_ACTIVE === "1",
-        dts25Fel: kv.DTS25_FEL === "1"
+        dts25Fel: kv.DTS25_FEL === "1",
+        extraPlugins: parseInt(kv.EXTRA_PLUGINS || "0", 10) || 0
       });
     } else {
       message.respond({
         returnValue: false,
         errorText: kv.REASON || res.stderr || res.stdout || "Enable failed"
+      });
+    }
+  }).catch(function (err) { respondErr(message, err); });
+});
+
+service.register("sync", function (message) {
+  var cmd = [
+    APPBASE_SH,
+    'INIT_SH="' + HDR_INIT + '"',
+    '[ -f "$INIT_SH" ] || INIT_SH="$APPBASE/payload/init_hdr10plusdv.sh"',
+    'HDR_SYNC=1 sh "$INIT_SH"'
+  ].join("\n");
+
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    if (res.ok && kv.SYNCED === "ok") {
+      message.respond({
+        returnValue: true,
+        synced: true,
+        dts25Active: kv.DTS25_ACTIVE === "1",
+        dts25Fel: kv.DTS25_FEL === "1",
+        extraPlugins: parseInt(kv.EXTRA_PLUGINS || "0", 10) || 0
+      });
+    } else {
+      message.respond({
+        returnValue: false,
+        errorText: kv.REASON || res.stderr || res.stdout || "Registry resync failed"
       });
     }
   }).catch(function (err) { respondErr(message, err); });
@@ -219,8 +249,16 @@ service.register("disable", function (message) {
     'HDR_DISABLE=1 sh "$INIT_SH"'
   ].join("\n");
 
-  rootExec(cmd).then(function () {
-    message.respond({ returnValue: true, disabled: true });
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    if (res.ok && kv.DISABLED === "1") {
+      message.respond({ returnValue: true, disabled: true });
+    } else {
+      message.respond({
+        returnValue: false,
+        errorText: kv.REASON || res.stderr || res.stdout || "Disable failed"
+      });
+    }
   }).catch(function (err) { respondErr(message, err); });
 });
 
@@ -232,8 +270,16 @@ service.register("uninstall", function (message) {
     'HDR_UNINSTALL=1 sh "$INIT_SH"'
   ].join("\n");
 
-  rootExec(cmd).then(function () {
-    message.respond({ returnValue: true, uninstalled: true });
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    if (res.ok && kv.UNINSTALLED === "1") {
+      message.respond({ returnValue: true, uninstalled: true });
+    } else {
+      message.respond({
+        returnValue: false,
+        errorText: kv.REASON || res.stderr || res.stdout || "Uninstall failed"
+      });
+    }
   }).catch(function (err) { respondErr(message, err); });
 });
 
@@ -269,8 +315,37 @@ service.register("setPeak", function (message) {
     'HDR_PEAK="' + mode + '" sh "$INIT_SH"'
   ].join("\n");
 
-  rootExec(cmd).then(function () {
-    message.respond({ returnValue: true, mode: mode });
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    if (res.ok && kv.PEAK === mode) {
+      message.respond({ returnValue: true, mode: mode });
+    } else {
+      message.respond({
+        returnValue: false,
+        errorText: kv.ERROR || res.stderr || res.stdout || "Failed to update peak source"
+      });
+    }
+  }).catch(function (err) { respondErr(message, err); });
+});
+
+service.register("setWatcher", function (message) {
+  var enabled = !!(message.payload && message.payload.enabled);
+  var mode = enabled ? "on" : "off";
+  var cmd = [
+    APPBASE_SH,
+    'INIT_SH="' + HDR_INIT + '"',
+    '[ -f "$INIT_SH" ] || INIT_SH="$APPBASE/payload/init_hdr10plusdv.sh"',
+    'HDR_WATCHER="' + mode + '" sh "$INIT_SH"'
+  ].join("\n");
+
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    var ok = res.ok && kv.WATCHER === mode;
+    message.respond({
+      returnValue: ok,
+      enabled: kv.WATCHER === "on",
+      errorText: ok ? "" : (res.stderr || res.stdout || "Failed to update watcher setting")
+    });
   }).catch(function (err) { respondErr(message, err); });
 });
 
@@ -305,8 +380,17 @@ service.register("setPaused", function (message) {
     'HDR_PAUSE="' + mode + '" sh "$INIT_SH"'
   ].join("\n");
 
-  rootExec(cmd).then(function () {
-    message.respond({ returnValue: true, paused: paused });
+  rootExec(cmd).then(function (res) {
+    var kv = parseKV(res.stdout);
+    var expected = paused ? "1" : "0";
+    if (res.ok && kv.PAUSED === expected) {
+      message.respond({ returnValue: true, paused: paused });
+    } else {
+      message.respond({
+        returnValue: false,
+        errorText: res.stderr || res.stdout || "Failed to update pause state"
+      });
+    }
   }).catch(function (err) { respondErr(message, err); });
 });
 

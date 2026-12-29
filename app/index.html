@@ -30,6 +30,7 @@
         <div class="actions">
           <button id="btn-enable" class="btn btn-primary focusable" tabindex="0">Turn On / Apply</button>
           <button id="btn-disable" class="btn focusable" tabindex="0">Turn Off</button>
+          <button id="btn-sync" class="btn focusable" tabindex="0">Resync Registry</button>
           <button id="btn-selftest" class="btn focusable" tabindex="0">Self-Test</button>
           <button id="btn-pause" class="btn focusable" tabindex="0">Pause Conversion</button>
         </div>
@@ -54,6 +55,16 @@
             <button class="seg focusable" data-peak="histogram99" tabindex="0">Hist 99%</button>
             <button class="seg focusable" data-peak="luma" tabindex="0">Luma</button>
           </div>
+        </div>
+
+        <div class="option-row">
+          <div>
+            <div class="opt-title">Auto-Resync Watcher</div>
+            <div class="opt-desc" id="watcher-desc">
+              Off by default (zero background CPU). Turn on to check every 15s and auto-remerge if another plugin replaces the GStreamer registry; otherwise use Resync Registry manually.
+            </div>
+          </div>
+          <button id="btn-watcher" class="btn focusable" tabindex="0">Off</button>
         </div>
 
         <div class="option-row">

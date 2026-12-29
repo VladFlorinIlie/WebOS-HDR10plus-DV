@@ -109,6 +109,8 @@ test("status parses TV identity, plugin state, and DTS Enabler coexistence", asy
       "REGISTERED=1",
       "PAUSED=0",
       "PEAK=histogram",
+      "WATCHER_FLAG=1",
+      "WATCHER_RUNNING=1",
       "APPHDR_FLAG=1",
       "APPHDR_LAST=1700000000 on configd HDR10+ flags enabled",
       "DTS25_ACTIVE=1",
@@ -126,6 +128,8 @@ test("status parses TV identity, plugin state, and DTS Enabler coexistence", asy
   assert.equal(res.webos, "11.2.0");
   assert.equal(res.registered, true);
   assert.equal(res.peak, "histogram");
+  assert.equal(res.watcher, true);
+  assert.equal(res.watcherRunning, true);
   assert.equal(res.appHdr, true);
   assert.equal(res.dts25Active, true);
   assert.equal(res.dtsDec, true);
@@ -166,23 +170,82 @@ test("setPeak validates allowed modes and blocks shell injection", async () => {
   assert.equal(calls.length, 1); // never executed shell!
 });
 
-test("enable, disable, uninstall, setPaused, setAppHdr, and logs work cleanly", async () => {
+test("enable, sync, disable, uninstall, setWatcher, setPaused, setAppHdr, and logs work cleanly", async () => {
   const { invoke } = loadServiceWithMock((_uri, payload) => {
     const cmd = payload.command;
+    if (cmd.includes("HDR_SYNC=1")) return { returnValue: true, stdoutString: "SYNCED=ok\nDTS25_ACTIVE=1\nDTS25_FEL=0\nEXTRA_PLUGINS=2\n" };
     if (cmd.includes("HDR_DISABLE=1")) return { returnValue: true, stdoutString: "DISABLED=1\n" };
     if (cmd.includes("HDR_UNINSTALL=1")) return { returnValue: true, stdoutString: "UNINSTALLED=1\n" };
+    if (cmd.includes('HDR_WATCHER="on"')) return { returnValue: true, stdoutString: "WATCHER=on\n" };
+    if (cmd.includes('HDR_WATCHER="off"')) return { returnValue: true, stdoutString: "WATCHER=off\n" };
     if (cmd.includes('HDR_PAUSE="on"')) return { returnValue: true, stdoutString: "PAUSED=1\n" };
     if (cmd.includes('HDR_APPHDR="on"')) return { returnValue: true, stdoutString: "APPHDR=on\n" };
     if (cmd.includes("plugin.log")) return { returnValue: true, stdout: "HDR10+ -> DV P8.1 active\n" };
-    return { returnValue: true, stdoutString: "APPLIED=ok\nDTS25_ACTIVE=1\nDTS25_FEL=0\n" };
+    return { returnValue: true, stdoutString: "APPLIED=ok\nDTS25_ACTIVE=1\nDTS25_FEL=0\nEXTRA_PLUGINS=1\n" };
   });
 
-  assert.equal((await invoke("enable")).applied, true);
+  const en = await invoke("enable");
+  assert.equal(en.applied, true);
+  assert.equal(en.extraPlugins, 1);
+
+  const sy = await invoke("sync");
+  assert.equal(sy.returnValue, true);
+  assert.equal(sy.synced, true);
+  assert.equal(sy.extraPlugins, 2);
+
   assert.equal((await invoke("disable")).disabled, true);
   assert.equal((await invoke("uninstall")).uninstalled, true);
+  assert.equal((await invoke("setWatcher", { enabled: true })).enabled, true);
+  assert.equal((await invoke("setWatcher", { enabled: false })).enabled, false);
   assert.equal((await invoke("setPaused", { paused: true })).paused, true);
   assert.equal((await invoke("setAppHdr", { enabled: true })).enabled, true);
   assert.match((await invoke("logs")).log, /HDR10\+ -> DV P8\.1 active/);
+});
+
+test("disable, uninstall, sync, setPeak, setWatcher, and setPaused propagate script failures", async () => {
+  const { invoke } = loadServiceWithMock(() => ({
+    returnValue: false,
+    stdoutString: "",
+    stderrString: "permission denied"
+  }));
+
+  for (const [cmd, payload] of [
+    ["disable", {}],
+    ["uninstall", {}],
+    ["sync", {}],
+    ["setPeak", { mode: "auto" }],
+    ["setWatcher", { enabled: true }],
+    ["setPaused", { paused: true }]
+  ]) {
+    const res = await invoke(cmd, payload);
+    assert.equal(res.returnValue, false, `${cmd} must fail when script fails`);
+    assert.match(res.errorText, /permission denied/);
+  }
+});
+
+test("sync and enable surface structured REASON errors cleanly", async () => {
+  const { invoke } = loadServiceWithMock((_uri, payload) => {
+    if (payload.command.includes("HDR_SYNC=1")) {
+      return {
+        returnValue: false,
+        stdoutString: "SYNCED=fail\nREASON=Plugin not installed yet\n",
+        stderrString: ""
+      };
+    }
+    return {
+      returnValue: false,
+      stdoutString: "REFUSED=payload\nREASON=Bundled libgsthdr10plusdv.so not found\n",
+      stderrString: ""
+    };
+  });
+
+  const syncRes = await invoke("sync");
+  assert.equal(syncRes.returnValue, false);
+  assert.match(syncRes.errorText, /Plugin not installed yet/);
+
+  const enRes = await invoke("enable");
+  assert.equal(enRes.returnValue, false);
+  assert.match(enRes.errorText, /Bundled libgsthdr10plusdv\.so not found/);
 });
 
 test("service passes local KeepAlive activity manager with ref'd timer to webos-service", () => {

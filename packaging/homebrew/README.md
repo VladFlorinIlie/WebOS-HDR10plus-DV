@@ -1,49 +1,37 @@
-# Glasshouse & Homebrew Channel Catalog
+# App Repository Catalog (Homebrew Channel & Glasshouse)
 
-Every tagged GitHub Release (`vX.Y.Z`) automatically generates and publishes the
-standard **webOS Homebrew Channel repository format** (`apps.json` +
-`io.github.hdr10plusdv.manifest.json`), which is natively supported by both
-**Glasshouse** (extra app repositories on the **Apps** tab) and **Homebrew Channel**
-(**Settings → Add repository**).
+Every tagged GitHub Release (`vX.Y.Z`) automatically generates and publishes the standard **webOS Homebrew Channel repository format** (`apps.json`, `repo.json`, and `io.github.hdr10plusdv.manifest.json`), compatible with both **Homebrew Channel** and **Glasshouse**.
 
-## 1. Zero-config GitHub Release catalog (works right after pushing a tag)
+## Repository URLs
 
-Once you push a `vX.Y.Z` tag and the Release workflow completes, add this URL in
-**Glasshouse** or **Homebrew Channel**:
+### 1. GitHub Releases Catalog (Recommended)
+
+Works immediately after any tagged release without extra GitHub Pages setup:
 
 ```text
 https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV/releases/latest/download/apps.json
 ```
 
-Glasshouse and Homebrew Channel will read `apps.json`, verify the `.ipk` against its
-SHA-256 checksum, install the app, and show future tagged releases as one-click updates.
+Compatible managers verify the `.ipk` against its SHA-256 checksum, install the app, and surface future tagged releases as one-click updates.
 
-## 2. Optional GitHub Pages catalog (`gh-pages` branch)
+### 2. Direct Repository URL (`repo.json`)
 
-The Release workflow also publishes a static repository site to the `gh-pages` branch.
-If you enable **Settings → Pages → Deploy from a branch (`gh-pages`)**, you can also use:
-
-```text
-https://vladflorinilie.github.io/WebOS-HDR10plus-DV/api/apps.json
-```
-
-## 3. Bare-repo URL in Glasshouse (`repo.json`)
-
-The root `repo.json` in this repository points to
-`releases/latest/download/io.github.hdr10plusdv.manifest.json`, so you can also paste the
-plain repository URL directly into Glasshouse:
+The root [`repo.json`](../../repo.json) points to `releases/latest/download/io.github.hdr10plusdv.manifest.json`, so managers that resolve `HEAD/repo.json` (such as Glasshouse) also accept the repository URL directly:
 
 ```text
 https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV
 ```
 
-It automatically tracks every future release without needing edits.
+### 3. Optional GitHub Pages Mirror (`gh-pages`)
 
-## Note on `glasshouse-catalog` (Community Add-ons)
+The Release workflow also publishes a static mirror to the `gh-pages` branch. If **Settings → Pages** is configured to deploy from `gh-pages`, the following URL is also available:
 
-Glasshouse's separate *Community Catalog* (`rorygallagher2024/glasshouse-catalog`) only
-lists pure-web/QML screensavers, launchers, no-signal screens, and add-ons with **no
-native ELF binaries and no background services**. Because `HDR10+ to DV` ships a native
-ARM GStreamer `.so` plugin and a webOS Luna service, it uses the **Homebrew Channel
-external repository catalog format (`apps.json` / `repo.json`)**, which Glasshouse's
-**Apps** tab supports directly.
+```text
+https://vladflorinilie.github.io/WebOS-HDR10plus-DV/api/apps.json
+```
+
+## Packaging Format Notes
+
+- `HDR10+ to DV` bundles a native ARM EABI5 soft-float GStreamer plugin (`libgsthdr10plusdv.so`) and a webOS Luna backend service (`io.github.hdr10plusdv.service`).
+- Because it ships a native binary and background service, it uses the standard **external app repository format (`apps.json` / `repo.json`)** rather than pure-web add-on catalogs.
+- Catalog generation is handled automatically by [`generate-catalog.js`](generate-catalog.js) during `./package.sh` and `.github/workflows/release.yml`, and verified by [`test/test_catalog.test.js`](../../test/test_catalog.test.js).

@@ -8,6 +8,7 @@
   var state = {
     registered: false,
     paused: false,
+    watcher: false,
     appHdr: false,
     peak: "auto",
     confirmUninstall: false
@@ -64,6 +65,7 @@
   function renderStatus(s) {
     state.registered = !!s.registered;
     state.paused = !!s.paused;
+    state.watcher = !!s.watcher;
     state.appHdr = !!s.appHdr;
     state.peak = s.peak || "auto";
     state.confirmUninstall = false;
@@ -101,6 +103,8 @@
     }
 
     $("btn-pause").textContent = state.paused ? "Resume Conversion" : "Pause Conversion";
+    $("btn-watcher").textContent = state.watcher ? "On" : "Off";
+    $("btn-watcher").className = state.watcher ? "btn btn-active focusable" : "btn focusable";
     $("btn-apphdr").textContent = state.appHdr ? "On" : "Off";
     $("btn-apphdr").className = state.appHdr ? "btn btn-active focusable" : "btn focusable";
     if (s.appHdrLast) {
@@ -138,6 +142,11 @@
         var extra = "";
         if (method === "selftest") {
           extra = " (" + (res.rank || "registered") + ", " + (res.coexistence || "standalone") + ")";
+        } else if (method === "sync") {
+          var notes = [];
+          if (res.dts25Active) notes.push("DTS Enabler merged");
+          if (res.extraPlugins > 0) notes.push(res.extraPlugins + " extra plugin dir(s)");
+          if (notes.length) extra = " (" + notes.join(", ") + ")";
         }
         setToast(label + " succeeded" + extra + ".", false);
       } else {
@@ -154,11 +163,18 @@
     $("btn-disable").addEventListener("click", function () {
       runAction("Turn Off", "disable", {});
     });
+    $("btn-sync").addEventListener("click", function () {
+      runAction("Resync Registry", "sync", {});
+    });
     $("btn-selftest").addEventListener("click", function () {
       runAction("Self-Test", "selftest", {});
     });
     $("btn-pause").addEventListener("click", function () {
       runAction(state.paused ? "Resume" : "Pause", "setPaused", { paused: !state.paused });
+    });
+    $("btn-watcher").addEventListener("click", function () {
+      runAction(state.watcher ? "Disable Auto-Resync Watcher" : "Enable Auto-Resync Watcher",
+        "setWatcher", { enabled: !state.watcher });
     });
     $("btn-apphdr").addEventListener("click", function () {
       runAction(state.appHdr ? "Disable App HDR10+ flag" : "Enable App HDR10+ flag",
