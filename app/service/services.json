@@ -1,0 +1,21 @@
+{
+  "id": "io.github.hdr10plusdv.service",
+  "description": "HDR10+ to Dolby Vision Profile 8.1 backend",
+  "services": [
+    {
+      "name": "io.github.hdr10plusdv.service",
+      "description": "Manage HDR10+ to Dolby Vision Profile 8.1 GStreamer plugin alongside DTS Enabler via Homebrew Channel exec.",
+      "commands": [
+        { "name": "status",    "description": "Read TV identity, plugin state, coexistence status, and recent logs" },
+        { "name": "enable",    "description": "Stage plugin & boot hook, merge GStreamer registry, start coexistence watcher" },
+        { "name": "disable",   "description": "Stop watcher and detach registry bind (restoring DTS Enabler if active)" },
+        { "name": "uninstall", "description": "Disable, restore configd HDR10+ flags, and remove all files" },
+        { "name": "selftest",  "description": "Verify hdr10plusparse and DTS Enabler coexistence in live registry" },
+        { "name": "setPeak",   "description": "Set HDR10+ peak brightness source" },
+        { "name": "setAppHdr", "description": "Toggle configd HDR10+ capability advertisement for apps" },
+        { "name": "setPaused", "description": "Pause or resume conversion without unmounting registry" },
+        { "name": "logs",      "description": "Return tail of plugin and boot logs" }
+      ]
+    }
+  ]
+}

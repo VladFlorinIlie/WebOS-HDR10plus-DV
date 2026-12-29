@@ -1,0 +1,24 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1,
+    "prevUrl": null,
+    "nextUrl": null
+  },
+  "packages": [
+    {
+      "id": "io.github.hdr10plusdv",
+      "title": "HDR10+ to DV",
+      "iconUri": "https://raw.githubusercontent.com/VladFlorinIlie/WebOS-HDR10plus-DV/main/app/icon.png",
+      "manifestUrl": "https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV/releases/latest/download/io.github.hdr10plusdv.manifest.json",
+      "pool": "main",
+      "category": "multimedia",
+      "requirements": {
+        "webosRelease": ">=10.0"
+      },
+      "shortDescription": "On-the-fly HDR10+ to Dolby Vision P8.1 on rooted LG webOS 25/26 TVs"
+    }
+  ]
+}

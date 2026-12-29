@@ -1,0 +1,171 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, test & publish GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Determine release version
+        id: ver
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          if ! echo "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: tag '$TAG' must match vX.Y.Z (webOS appinfo.json requires numeric X.Y.Z)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp version into app manifests
+        env:
+          REL_VER: ${{ steps.ver.outputs.version }}
+        run: |
+          node - <<'NODE'
+          const fs = require("fs");
+          const ver = process.env.REL_VER;
+          for (const f of ["app/appinfo.json", "app/service/package.json"]) {
+            const obj = JSON.parse(fs.readFileSync(f, "utf8"));
+            obj.version = ver;
+            fs.writeFileSync(f, JSON.stringify(obj, null, 2) + "\n");
+          }
+          NODE
+
+      - name: Run C unit & fuzz tests (ASan + UBSan)
+        run: |
+          gcc -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Isrc src/hdr10plus_rpu.c test/test_hdr10plus_rpu.c \
+            -lm -o /tmp/test_hdr10plus_rpu_asan
+          /tmp/test_hdr10plus_rpu_asan
+
+      - name: Run Node service, catalog & CLI coexistence tests
+        run: |
+          node --test test/test_service.test.js test/test_catalog.test.js
+          bash test/test_cli_coexistence.sh
+
+      - name: Cross-compile ARM soft-float plugin and run qemu-arm GStreamer tests
+        run: bash build.sh
+
+      - name: Package CLI tarball, .ipk & Glasshouse / Homebrew catalog
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          PAGES_DIR: dist/pages
+        run: |
+          bash package.sh
+          cp out/libgsthdr10plusdv.so dist/libgsthdr10plusdv.so
+          cp out/BUILD-REPORT.txt dist/BUILD-REPORT.txt
+          (cd dist && sha256sum \
+            "io.github.hdr10plusdv_${VERSION}_all.ipk" \
+            "hdr10plus-dv.ipk" \
+            "hdr10plus-dv-cli-${VERSION}.tar.gz" \
+            libgsthdr10plusdv.so > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Verify packaged .ipk, CLI tarball & catalog files
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          IPK="dist/io.github.hdr10plusdv_${VERSION}_all.ipk"
+          TAR="dist/hdr10plus-dv-cli-${VERSION}.tar.gz"
+          [ -s "$IPK" ] && [ -s "dist/hdr10plus-dv.ipk" ] && [ -s "$TAR" ]
+          [ -s "dist/apps.json" ] && [ -s "dist/repo.json" ] && [ -s "dist/io.github.hdr10plusdv.manifest.json" ]
+          [ -s "dist/pages/api/apps.json" ]
+          TMP=$(mktemp -d)
+          (cd "$TMP" && ar x "$GITHUB_WORKSPACE/$IPK" && tar -tzf data.tar.gz) | grep -q 'payload/libgsthdr10plusdv.so'
+          tar -tzf "$TAR" | grep -q 'hdr10plus-dv/libgsthdr10plusdv.so'
+          rm -rf "$TMP"
+
+      - name: Upload GitHub Pages catalog payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-repo-pages
+          path: dist/pages/
+          include-hidden-files: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "HDR10+ to Dolby Vision ${{ steps.ver.outputs.tag }}"
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### Install via Glasshouse or Homebrew Channel (Catalog)
+            Add this repository URL in **Glasshouse** (Apps → Extra repositories / Catalogs) or **Homebrew Channel** (Settings → Add repository):
+            ```
+            https://github.com/${{ github.repository }}/releases/latest/download/apps.json
+            ```
+            Or install the `.ipk` directly by URL in Glasshouse (**Apps → Install from URL or file**):
+            ```
+            https://github.com/${{ github.repository }}/releases/latest/download/hdr10plus-dv.ipk
+            ```
+
+            ### Downloads
+            - **`io.github.hdr10plusdv_${{ steps.ver.outputs.version }}_all.ipk`** (also **`hdr10plus-dv.ipk`**) — Standalone Homebrew Channel app (coexists with DTS Enabler).
+            - **`apps.json`** / **`repo.json`** / **`io.github.hdr10plusdv.manifest.json`** — Glasshouse & Homebrew Channel catalog metadata.
+            - **`hdr10plus-dv-cli-${{ steps.ver.outputs.version }}.tar.gz`** — Root SSH CLI installer (`tar -xzf ... && cd hdr10plus-dv && sh install.sh`).
+            - **`BUILD-REPORT.txt`** — ARM soft-float ABI (`0x5000200`, `GLIBC <= 2.35`) and `qemu-arm` test report.
+            - **`SHA256SUMS.txt`** — Checksums for all release assets.
+
+            ### Coexistence with DTS Enabler (`dts_restore_plus`)
+            Both apps can remain installed and enabled together. Our boot hook (`z_hdr10plusdv`) runs after `restore_dts25`, merges both plugin directories into a bind-mounted GStreamer registry, and automatically re-merges if DTS Enabler updates or toggles settings.
+          files: |
+            dist/io.github.hdr10plusdv_${{ steps.ver.outputs.version }}_all.ipk
+            dist/hdr10plus-dv.ipk
+            dist/apps.json
+            dist/repo.json
+            dist/io.github.hdr10plusdv.manifest.json
+            dist/hdr10plus-dv-cli-${{ steps.ver.outputs.version }}.tar.gz
+            dist/libgsthdr10plusdv.so
+            dist/BUILD-REPORT.txt
+            dist/SHA256SUMS.txt
+
+  publish-repo:
+    name: Publish static Homebrew / Glasshouse catalog to gh-pages
+    needs: build-and-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download GitHub Pages catalog payload
+        uses: actions/download-artifact@v4
+        with:
+          name: homebrew-repo-pages
+          path: /tmp/pages
+
+      - name: Push to gh-pages branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/pages
+          git init -q
+          git checkout -q -b gh-pages
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add -A
+          git commit -q -m "Publish Homebrew/Glasshouse catalog (${GITHUB_REF_NAME:-manual})"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

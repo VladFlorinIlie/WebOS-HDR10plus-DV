@@ -1,0 +1,24 @@
+title: HDR10+ to DV
+iconUri: https://raw.githubusercontent.com/VladFlorinIlie/WebOS-HDR10plus-DV/main/app/icon.png
+manifestUrl: https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV/releases/latest/download/io.github.hdr10plusdv.manifest.json
+category: multimedia
+pool: main
+requirements:
+  webosRelease: '>=10.0'
+shortDescription: On-the-fly HDR10+ to Dolby Vision P8.1 on rooted LG webOS 25/26 TVs
+description: |
+  # HDR10+ to Dolby Vision
+  On-the-fly **HDR10+ (SMPTE ST 2094-40) -> Dolby Vision Profile 8.1** converter
+  for rooted LG webOS 25 and 26 TVs (LG C5 / G5 / 2025+ ARM soft-float GStreamer 1.24).
+
+  - Converts unencrypted HEVC HDR10+ playback in USB Media Player, Plex, Jellyfin,
+    Emby, Stremio and Moonfin into Dolby Vision Profile 8.1 dynamic tone-mapping.
+  - Zero-copy passthrough for SDR, static HDR10, and native Dolby Vision streams.
+  - Coexists cleanly with **DTS Enabler** (`dts_restore_plus`) and **Glasshouse**.
+  - Includes an opt-in **Advertise HDR10+ to apps** switch and selectable peak modes.
+
+  LG firmware files are never edited. **Turn off** in the app restores the stock
+  (or DTS Enabler) GStreamer registry immediately.
+
+  Requires the [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel)
+  with **root**. Not endorsed by LG.

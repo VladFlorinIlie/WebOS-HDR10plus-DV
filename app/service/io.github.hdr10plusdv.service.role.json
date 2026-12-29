@@ -1,0 +1,15 @@
+{
+  "appId": "io.github.hdr10plusdv.service",
+  "type": "regular",
+  "allowedNames": [
+    "io.github.hdr10plusdv.service",
+    "io.github.hdr10plusdv.service-*"
+  ],
+  "permissions": [
+    {
+      "service": "io.github.hdr10plusdv.service",
+      "inbound": ["*"],
+      "outbound": ["*"]
+    }
+  ]
+}

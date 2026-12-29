@@ -1,0 +1,6 @@
+dist/
+out/
+*.o
+*.ipk
+*.tar.gz
+.DS_Store

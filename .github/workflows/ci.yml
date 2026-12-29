@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  c-unit-and-fuzz:
+    name: C unit & fuzz tests (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run RPU/SEI tests with ASan + UBSan
+        run: |
+          gcc -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Isrc src/hdr10plus_rpu.c test/test_hdr10plus_rpu.c \
+            -lm -o /tmp/test_hdr10plus_rpu_asan
+          /tmp/test_hdr10plus_rpu_asan
+
+  service-and-cli:
+    name: Service & CLI coexistence (webOS ${{ matrix.webos }} / Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { webos: '25', node: '16.20.2' }
+          - { webos: '26', node: '20.12.2' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Check JS syntax (webOS runtime compatibility)
+        run: |
+          node --check app/service/service.js
+          node --check app/app.js
+      - name: Run CLI coexistence & behavioral checks
+        run: bash test/test_cli_coexistence.sh
+      - name: Run Node service & catalog unit tests (Node 20+)
+        if: startsWith(matrix.node, '20.')
+        run: node --test test/test_service.test.js test/test_catalog.test.js
+
+  arm-build-and-package:
+    name: ARM soft-float build, qemu-arm pipeline tests & IPK package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Cross-compile libgsthdr10plusdv.so and run qemu-arm GStreamer tests
+        run: bash build.sh
+      - name: Package CLI tarball, .ipk and catalog metadata
+        env:
+          PAGES_DIR: dist/pages
+        run: bash package.sh
+      - name: Verify .ipk, tarball & catalog files
+        run: |
+          IPK=$(ls dist/io.github.hdr10plusdv_*_all.ipk)
+          TAR=$(ls dist/hdr10plus-dv-cli-*.tar.gz)
+          [ -s dist/hdr10plus-dv.ipk ]
+          [ -s dist/apps.json ] && [ -s dist/repo.json ] && [ -s dist/io.github.hdr10plusdv.manifest.json ]
+          [ -s dist/pages/api/apps.json ]
+          tar -tzf "$TAR" | grep -q 'hdr10plus-dv/libgsthdr10plusdv.so'
+          tar -tzf "$TAR" | grep -q 'hdr10plus-dv/init_hdr10plusdv.sh'
+          TMP=$(mktemp -d)
+          (cd "$TMP" && ar x "$GITHUB_WORKSPACE/$IPK" && tar -tzf data.tar.gz) | tee "$TMP/ipk.list"
+          grep -q 'usr/palm/applications/io.github.hdr10plusdv/payload/libgsthdr10plusdv.so' "$TMP/ipk.list"
+          grep -q 'usr/palm/services/io.github.hdr10plusdv.service/service.js' "$TMP/ipk.list"
+          rm -rf "$TMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webos-hdr10plus-dv-build
+          path: |
+            dist/*
+            out/libgsthdr10plusdv.so
+            out/BUILD-REPORT.txt
