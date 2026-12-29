@@ -76,7 +76,7 @@
     if (s.registered && !s.paused) {
       bStatus.textContent = "HDR10+ → DV: ON";
       bStatus.className = "badge badge-on";
-      $("state-detail").textContent = "Active (rank 134, merged registry mounted)";
+      $("state-detail").textContent = "Active (rank 134, runtime registry mounted)";
     } else if (s.registered && s.paused) {
       bStatus.textContent = "HDR10+ → DV: PAUSED";
       bStatus.className = "badge badge-warn";
@@ -95,16 +95,16 @@
       if (s.doviFel) parts.push("FEL");
       bDts.textContent = "DTS Enabler: Coexisting" + (parts.length ? " (" + parts.join("+") + ")" : "");
       bDts.className = (s.dtsDec && s.trueHd) ? "badge badge-on" : "badge badge-warn";
+      bDts.style.display = "";
     } else {
-      bDts.textContent = "DTS Enabler: Not active";
-      bDts.className = "badge badge-muted";
+      bDts.style.display = "none";
     }
 
     $("btn-pause").textContent = state.paused ? "Resume Conversion" : "Pause Conversion";
     $("btn-apphdr").textContent = state.appHdr ? "On" : "Off";
     $("btn-apphdr").className = state.appHdr ? "btn btn-active focusable" : "btn focusable";
     if (s.appHdrLast) {
-      $("apphdr-desc").textContent = "Sets configd HDR10+ flags live (never touches DTS Enabler's edidType). Last: " + s.appHdrLast;
+      $("apphdr-desc").textContent = "Sets live webOS configd HDR10+ capability flags. Last: " + s.appHdrLast;
     }
 
     var segs = document.querySelectorAll("#peak-group .seg");
@@ -117,7 +117,7 @@
   function refreshAll() {
     callService("status", {}, function (res) {
       if (!res || res.returnValue === false) {
-        setToast("Error: " + (res && res.errorText ? res.errorText : "Service call failed — reinstall with root enabled in Glasshouse"), true);
+        setToast("Error: " + (res && res.errorText ? res.errorText : "Service call failed — make sure the service is elevated (root) or Homebrew Channel permission is granted"), true);
         return;
       }
       renderStatus(res);
@@ -168,7 +168,7 @@
       if (!state.confirmUninstall) {
         state.confirmUninstall = true;
         $("btn-uninstall").textContent = "Press again to Remove";
-        setToast("Press Remove again to delete HDR10+ to DV (DTS Enabler stays intact).", false);
+        setToast("Press Remove again to uninstall HDR10+ to DV and restore stock playback.", false);
         return;
       }
       runAction("Remove from TV", "uninstall", {});

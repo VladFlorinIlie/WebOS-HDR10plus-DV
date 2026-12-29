@@ -15,8 +15,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 const APP_DESC =
   'On-the-fly HDR10+ (SMPTE ST 2094-40) to Dolby Vision Profile 8.1 converter ' +
-  'for rooted LG webOS 25 & 26 TVs (e.g. LG C5). Coexists cleanly with DTS Enabler ' +
-  'and Glasshouse. Requires root and the Homebrew Channel.';
+  'for rooted LG webOS 25 & 26 TVs. Never modifies LG firmware or flash files. ' +
+  'Requires root and the Homebrew Channel.';
 
 const SHORT_DESC =
   'On-the-fly HDR10+ to Dolby Vision P8.1 on rooted LG webOS 25/26 TVs';

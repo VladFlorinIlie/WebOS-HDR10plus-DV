@@ -68,8 +68,8 @@ function isRootProcess() {
 
 function rootExec(command, retried) {
   if (isRootProcess()) {
-    /* When elevated by Glasshouse or Homebrew Channel (uid 0), run /bin/sh
-     * directly without hopping through hbchannel.service/exec. */
+    /* When elevated (uid 0), run /bin/sh directly without hopping through
+     * hbchannel.service/exec. */
     return new Promise(function (resolve) {
       var env = {};
       var k;
@@ -104,7 +104,7 @@ function rootExec(command, retried) {
           rootExec(command, true).then(resolve, reject);
           return;
         }
-        reject(new Error(p.errorText || "Homebrew Channel exec failed (elevate this service in Glasshouse or grant permission)"));
+        reject(new Error(p.errorText || "Root command failed (elevate this service or grant Homebrew Channel exec permission)"));
         return;
       }
       resolve({ stdout: out, stderr: err, ok: p.returnValue !== false });

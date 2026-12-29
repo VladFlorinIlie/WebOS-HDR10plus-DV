@@ -14,7 +14,7 @@
       </div>
       <div class="badges">
         <span id="badge-status" class="badge badge-muted">Checking…</span>
-        <span id="badge-dts" class="badge badge-muted">DTS Enabler: …</span>
+        <span id="badge-dts" class="badge badge-muted" style="display:none"></span>
       </div>
     </header>
 
@@ -25,7 +25,7 @@
           <span id="state-detail" class="subtle">Reading GStreamer registry…</span>
         </div>
         <p class="desc">
-          Converts ST 2094-40 HDR10+ HEVC streams to Dolby Vision Profile 8.1 RPU on the fly inside LG's media pipeline (Media Player, Plex, Stremio, Moonfin, Jellyfin Direct Play). Never modifies LG firmware files and merges cleanly with DTS Enabler.
+          Converts ST 2094-40 HDR10+ HEVC streams to Dolby Vision Profile 8.1 RPU on the fly inside LG's media pipeline (Media Player, Plex, Stremio, Moonfin, Emby, Jellyfin Direct Play). Never modifies LG firmware or flash files.
         </p>
         <div class="actions">
           <button id="btn-enable" class="btn btn-primary focusable" tabindex="0">Turn On / Apply</button>
@@ -60,7 +60,7 @@
           <div>
             <div class="opt-title">Advertise HDR10+ to Apps (Experimental)</div>
             <div class="opt-desc" id="apphdr-desc">
-              Sets configd HDR10+ capability flags live (like DTS Enabler's "Show DTS tracks in apps") without touching DTS Enabler's edidType. Note: webOS 26 restricts some web apps from reading configd; Plex, Stremio, Moonfin and Media Player already direct-play HDR10+ HEVC.
+              Sets live webOS configd HDR10+ capability flags so apps that query TV capabilities see HDR10+ support. Media Player, Plex, Stremio, Moonfin and Jellyfin already direct-play HDR10+ HEVC without this.
             </div>
           </div>
           <button id="btn-apphdr" class="btn focusable" tabindex="0">Off</button>
@@ -69,7 +69,7 @@
         <div class="option-row">
           <div>
             <div class="opt-title">Remove from TV</div>
-            <div class="opt-desc">Unmounts our registry, restores DTS Enabler's registry bind if active, restores configd flags, and deletes our boot hook and files.</div>
+            <div class="opt-desc">Unmounts the runtime GStreamer registry, resets optional capability flags, and removes the boot hook and all state files.</div>
           </div>
           <button id="btn-uninstall" class="btn btn-danger focusable" tabindex="0">Remove from TV</button>
         </div>
@@ -77,7 +77,7 @@
 
       <section class="card card-wide">
         <div class="card-head">
-          <h2>Live Activity &amp; Coexistence Log</h2>
+          <h2>Activity &amp; Conversion Log</h2>
           <button id="btn-refresh" class="btn btn-sm focusable" tabindex="0">Refresh</button>
         </div>
         <pre id="log-box" class="log-box">Waiting for service…</pre>
