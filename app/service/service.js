@@ -25,7 +25,6 @@ KeepAlive.prototype.idle = function () {
   this.timer = setTimeout(function () {
     if (self.calls === 0) { self.exit(); } else { self.idle(); }
   }, this.idleMs);
-  if (this.timer && this.timer.unref) { this.timer.unref(); }
 };
 KeepAlive.prototype.create = function (spec, callback) {
   this.calls++;

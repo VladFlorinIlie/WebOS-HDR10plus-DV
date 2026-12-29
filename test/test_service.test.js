@@ -59,6 +59,14 @@ function loadServiceWithMock(execHandler, opts) {
     process.getuid = origGetuid;
   }
 
+  // Production service must keep its KeepAlive timer ref'd so webOS Node does
+  // not exit immediately before handling Luna calls; unref it only in tests.
+  const timerWasRefed = !!(capturedKeepAlive && capturedKeepAlive.timer &&
+    (typeof capturedKeepAlive.timer.hasRef !== "function" || capturedKeepAlive.timer.hasRef()));
+  if (capturedKeepAlive && capturedKeepAlive.timer && capturedKeepAlive.timer.unref) {
+    capturedKeepAlive.timer.unref();
+  }
+
   function invoke(cmd, payload = {}) {
     return new Promise((resolve) => {
       assert.ok(registered[cmd], `Command ${cmd} not registered`);
@@ -69,6 +77,9 @@ function loadServiceWithMock(execHandler, opts) {
           payload,
           respond: (out) => {
             process.getuid = prevUid;
+            if (capturedKeepAlive && capturedKeepAlive.timer && capturedKeepAlive.timer.unref) {
+              capturedKeepAlive.timer.unref();
+            }
             resolve(out);
           }
         });
@@ -79,7 +90,7 @@ function loadServiceWithMock(execHandler, opts) {
     });
   }
 
-  return { invoke, calls, directExecCalls, registered, keepAlive: capturedKeepAlive };
+  return { invoke, calls, directExecCalls, registered, keepAlive: capturedKeepAlive, timerWasRefed };
 }
 
 test("status parses TV identity, plugin state, and DTS Enabler coexistence", async () => {
@@ -174,8 +185,9 @@ test("enable, disable, uninstall, setPaused, setAppHdr, and logs work cleanly", 
   assert.match((await invoke("logs")).log, /HDR10\+ -> DV P8\.1 active/);
 });
 
-test("service passes local KeepAlive activity manager to webos-service", () => {
-  const { keepAlive } = loadServiceWithMock(() => ({ returnValue: true, stdoutString: "" }));
+test("service passes local KeepAlive activity manager with ref'd timer to webos-service", () => {
+  const { keepAlive, timerWasRefed } = loadServiceWithMock(() => ({ returnValue: true, stdoutString: "" }));
+  assert.equal(timerWasRefed, true, "KeepAlive idle timer must stay ref'd on webOS");
   assert.ok(keepAlive && typeof keepAlive.create === "function");
   assert.equal(typeof keepAlive.adopt, "function");
   assert.equal(typeof keepAlive.complete, "function");
@@ -189,6 +201,7 @@ test("service passes local KeepAlive activity manager to webos-service", () => {
   keepAlive.complete({}, (res) => { completed = res; });
   keepAlive.complete({}, (res) => { completed = res; });
   assert.deepEqual(completed, { returnValue: true });
+  if (keepAlive.timer && keepAlive.timer.unref) keepAlive.timer.unref();
 });
 
 test("elevated service (uid 0) executes /bin/sh directly without calling hbchannel", async () => {
