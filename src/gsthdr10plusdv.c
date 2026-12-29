@@ -57,6 +57,8 @@ GST_DEBUG_CATEGORY_STATIC (hdr10plusdv_debug);
 
 #define HDR10PLUS_LOG_MAX_BYTES (128u * 1024u)
 
+static GMutex conv_log_mutex;
+
 static void G_GNUC_PRINTF (1, 2)
 conv_note (const gchar * format, ...)
 {
@@ -66,16 +68,21 @@ conv_note (const gchar * format, ...)
   va_list args;
   long size;
 
+  g_mutex_lock (&conv_log_mutex);
   fp = fopen (HDR10PLUS_LOG_PATH, "a");
-  if (!fp)
+  if (!fp) {
+    g_mutex_unlock (&conv_log_mutex);
     return;
+  }
   fseek (fp, 0, SEEK_END);
   size = ftell (fp);
   if (size > (long) HDR10PLUS_LOG_MAX_BYTES) {
     fclose (fp);
     fp = fopen (HDR10PLUS_LOG_PATH, "w");
-    if (!fp)
+    if (!fp) {
+      g_mutex_unlock (&conv_log_mutex);
       return;
+    }
   }
   now = g_date_time_new_now_local ();
   when = g_date_time_format (now, "%F %T");
@@ -87,6 +94,7 @@ conv_note (const gchar * format, ...)
   g_free (when);
   g_date_time_unref (now);
   fclose (fp);
+  g_mutex_unlock (&conv_log_mutex);
 }
 
 static gboolean
@@ -235,6 +243,7 @@ typedef struct {
   uint16_t last_max_pq;
   uint16_t last_avg_pq;
   gboolean force_scene_refresh;
+  gboolean rpu_has_scene_refresh;
   guint64 frames_converted;
 } Hdr10PlusConv;
 
@@ -279,6 +288,7 @@ conv_reset (Hdr10PlusConv * self)
   self->last_max_pq = 0;
   self->last_avg_pq = 0;
   self->force_scene_refresh = TRUE;
+  self->rpu_has_scene_refresh = FALSE;
   self->frames_converted = 0;
 }
 
@@ -337,6 +347,32 @@ conv_send_caps (Hdr10PlusConv * self)
 }
 
 static gboolean
+conv_encode_cached_rpu (Hdr10PlusConv * self, gboolean scene_refresh)
+{
+  DoviP81Params params;
+  size_t len;
+
+  memset (&params, 0, sizeof params);
+  params.min_pq = self->last_min_pq;
+  params.max_pq = self->last_max_pq;
+  params.avg_pq = self->last_avg_pq;
+  params.scene_refresh = scene_refresh;
+  params.l6_max_dml = self->static_meta.has_mdcv ? self->static_meta.max_mastering_nits : 1000u;
+  params.l6_min_dml = self->static_meta.has_mdcv && self->static_meta.min_mastering_0001
+      ? self->static_meta.min_mastering_0001 : 1u;
+  params.l6_max_cll = self->static_meta.has_clli ? self->static_meta.max_cll : 0u;
+  params.l6_max_fall = self->static_meta.has_clli ? self->static_meta.max_fall : 0u;
+  len = hdr10plus_encode_dovi_p81_nalu (&params, self->rpu_nalu, sizeof self->rpu_nalu);
+  if (len == 0)
+    return FALSE;
+  self->rpu_nalu_len = len;
+  self->rpu_has_scene_refresh = scene_refresh;
+  if (scene_refresh)
+    self->force_scene_refresh = FALSE;
+  return TRUE;
+}
+
+static gboolean
 conv_update_rpu (Hdr10PlusConv * self, const Hdr10PlusMeta * meta, gboolean is_key)
 {
   DoviP81Params params;
@@ -360,6 +396,7 @@ conv_update_rpu (Hdr10PlusConv * self, const Hdr10PlusMeta * meta, gboolean is_k
   self->last_max_pq = params.max_pq;
   self->last_avg_pq = params.avg_pq;
   self->force_scene_refresh = FALSE;
+  self->rpu_has_scene_refresh = scene_cut;
   return TRUE;
 }
 
@@ -373,6 +410,9 @@ conv_append_rpu (Hdr10PlusConv * self, GstBuffer * buffer)
   GstBuffer *out;
 
   if (!self->has_rpu || self->rpu_nalu_len == 0)
+    return buffer;
+  if (self->length_size > 0 && self->length_size < 4u
+      && self->rpu_nalu_len >= ((gsize) 1u << (self->length_size * 8u)))
     return buffer;
 
   block = g_malloc (total);
@@ -393,7 +433,7 @@ conv_append_rpu (Hdr10PlusConv * self, GstBuffer * buffer)
 
   /* Shallow-copy the buffer if shared so we never memcpy the 4K HEVC frame. */
   out = gst_buffer_make_writable (buffer);
-  mem = gst_memory_new_wrapped (0, block, total, 0, total, block, g_free);
+  mem = gst_memory_new_wrapped (GST_MEMORY_FLAG_READONLY, block, total, 0, total, block, g_free);
   gst_buffer_append_memory (out, mem);
   return out;
 }
@@ -416,26 +456,10 @@ conv_push_active (Hdr10PlusConv * self, GstBuffer * buffer)
 
   if (scan.found_hdr10plus) {
     conv_update_rpu (self, &scan.meta, scan.is_random_access);
-  } else if (self->has_rpu && (scan.is_random_access || self->force_scene_refresh)) {
-    /* Refresh scene_refresh_flag on IDR/seek even if this AU repeated no SEI. */
-    DoviP81Params params;
-    size_t len;
-
-    memset (&params, 0, sizeof params);
-    params.min_pq = self->last_min_pq;
-    params.max_pq = self->last_max_pq;
-    params.avg_pq = self->last_avg_pq;
-    params.scene_refresh = TRUE;
-    params.l6_max_dml = self->static_meta.has_mdcv ? self->static_meta.max_mastering_nits : 1000u;
-    params.l6_min_dml = self->static_meta.has_mdcv && self->static_meta.min_mastering_0001
-        ? self->static_meta.min_mastering_0001 : 1u;
-    params.l6_max_cll = self->static_meta.has_clli ? self->static_meta.max_cll : 0u;
-    params.l6_max_fall = self->static_meta.has_clli ? self->static_meta.max_fall : 0u;
-    len = hdr10plus_encode_dovi_p81_nalu (&params, self->rpu_nalu, sizeof self->rpu_nalu);
-    if (len > 0) {
-      self->rpu_nalu_len = len;
-      self->force_scene_refresh = FALSE;
-    }
+  } else if (self->has_rpu) {
+    gboolean want_refresh = scan.is_random_access || self->force_scene_refresh;
+    if (want_refresh != self->rpu_has_scene_refresh)
+      conv_encode_cached_rpu (self, want_refresh);
   }
 
   buffer = conv_append_rpu (self, buffer);
@@ -540,18 +564,23 @@ conv_sink_query (GstPad * pad, GstObject * parent, GstQuery * query)
     gst_query_parse_caps (query, &filter);
     peer = gst_pad_peer_query_caps (self->src, NULL);
     if (peer) {
+      GstCaps *tmpl = gst_pad_get_pad_template_caps (pad);
       GstCaps *clean = gst_caps_make_writable (peer);
+      GstCaps *allowed;
       guint i;
 
       for (i = 0; i < gst_caps_get_size (clean); i++) {
         GstStructure *st = gst_caps_get_structure (clean, i);
         gst_structure_remove_fields (st, "dolby-vision", "dolby-vision-profile", NULL);
       }
+      allowed = gst_caps_intersect_full (clean, tmpl, GST_CAPS_INTERSECT_FIRST);
+      gst_caps_unref (clean);
+      gst_caps_unref (tmpl);
       if (filter) {
-        res = gst_caps_intersect_full (filter, clean, GST_CAPS_INTERSECT_FIRST);
-        gst_caps_unref (clean);
+        res = gst_caps_intersect_full (filter, allowed, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref (allowed);
       } else {
-        res = clean;
+        res = allowed;
       }
       gst_query_set_caps_result (query, res);
       gst_caps_unref (res);
@@ -591,6 +620,15 @@ conv_event (GstPad * pad, GstObject * parent, GstEvent * event)
           self->mode = CONV_PROBE;
         }
       } else if (self->mode != CONV_PROBE) {
+        /* Guard mid-stream caps renegotiation: if upstream switched to SDR or
+         * native Dolby Vision without STREAM_START, fall back to passthrough. */
+        if (self->mode == CONV_ACTIVE && !conv_caps_can_be_hdr10plus (caps)) {
+          self->mode = CONV_PLAIN;
+          self->has_rpu = FALSE;
+          self->rpu_nalu_len = 0;
+        } else if (self->mode == CONV_ACTIVE) {
+          self->force_scene_refresh = TRUE;
+        }
         conv_send_caps (self);
       }
       return TRUE;

@@ -1,6 +1,6 @@
 {
   "name": "io.github.hdr10plusdv.service",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Privileged backend for HDR10+ to Dolby Vision Profile 8.1 on rooted LG webOS 25/26 TVs.",
   "main": "service.js",
   "license": "LGPL-2.1-or-later",

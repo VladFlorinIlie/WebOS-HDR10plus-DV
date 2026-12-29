@@ -479,6 +479,121 @@ test_malformed_and_fuzz (void)
   printf ("PASS: test_malformed_and_fuzz (2000 fuzz iterations)\n");
 }
 
+static void
+test_peak_heuristics_and_edge_cases (void)
+{
+  Hdr10PlusMeta m;
+  DoviP81Params dp;
+
+  /* 1. Unsorted dist[] with 99% NOT last and 100% last: HISTOGRAM99 must pick 99% */
+  memset (&m, 0, sizeof m);
+  m.maxscl[0] = 18000; m.maxscl[1] = 16000; m.maxscl[2] = 12000;
+  m.average_maxrgb = 2000;
+  m.num_dist_percentiles = 4;
+  m.dist[0].percentage = 95;  m.dist[0].percentile = 11000;
+  m.dist[1].percentage = 99;  m.dist[1].percentile = 14000;
+  m.dist[2].percentage = 50;  m.dist[2].percentile = 4000;
+  m.dist[3].percentage = 100; m.dist[3].percentile = 22000;
+
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_HISTOGRAM99, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1400.0));
+
+  /* Coherent 99% <= maxscl_max (14000 <= 18000): AUTO selects 14000 */
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_AUTO, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1400.0));
+
+  /* 2. Non-99% unsorted dist[]: HISTOGRAM99 falls back to highest percentage <= 99 (95% = 12000) */
+  memset (&m, 0, sizeof m);
+  m.maxscl[0] = 15000; m.maxscl[1] = 15000; m.maxscl[2] = 15000;
+  m.average_maxrgb = 1500;
+  m.num_dist_percentiles = 4;
+  m.dist[0].percentage = 25;  m.dist[0].percentile = 3000;
+  m.dist[1].percentage = 95;  m.dist[1].percentile = 12000;
+  m.dist[2].percentage = 75;  m.dist[2].percentile = 8000;
+  m.dist[3].percentage = 100; m.dist[3].percentile = 19000;
+
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_HISTOGRAM99, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1200.0));
+
+  /* 3. Outlier hist_max / hist99 > maxscl_max in AUTO: must clamp to maxscl_max (15000) */
+  memset (&m, 0, sizeof m);
+  m.maxscl[0] = 12000; m.maxscl[1] = 15000; m.maxscl[2] = 9000;
+  m.average_maxrgb = 1800;
+  m.num_dist_percentiles = 2;
+  m.dist[0].percentage = 99;  m.dist[0].percentile = 45000;
+  m.dist[1].percentage = 100; m.dist[1].percentile = 80000;
+
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_AUTO, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1500.0));
+
+  /* Explicit HISTOGRAM still honors raw histogram max (80000) */
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_HISTOGRAM, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (8000.0));
+
+  /* 4. Empty dist[] falls back cleanly to maxscl_max across AUTO/HISTOGRAM/HISTOGRAM99 */
+  memset (&m, 0, sizeof m);
+  m.maxscl[0] = 8000; m.maxscl[1] = 12500; m.maxscl[2] = 6000;
+  m.average_maxrgb = 1200;
+  m.num_dist_percentiles = 0;
+
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_AUTO, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1250.0));
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_HISTOGRAM, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1250.0));
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_HISTOGRAM99, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1250.0));
+
+  /* 5. All-zero maxscl[0..2] with valid dist[] falls back cleanly in LUMA / MAXSCL / AUTO */
+  memset (&m, 0, sizeof m);
+  m.average_maxrgb = 1000;
+  m.num_dist_percentiles = 2;
+  m.dist[0].percentage = 90; m.dist[0].percentile = 9000;
+  m.dist[1].percentage = 99; m.dist[1].percentile = 16000;
+
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_MAXSCL_LUMA, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1600.0));
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_MAXSCL, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1600.0));
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_AUTO, false, &dp);
+  assert (dp.max_pq == hdr10plus_nits_to_pq12 (1600.0));
+
+  /* 6. Fractional 0.1-nit precision preserved (2.5 nits -> exact PQ12, not rounded to 3.0) */
+  memset (&m, 0, sizeof m);
+  m.maxscl[0] = 10000; m.average_maxrgb = 25; /* 2.5 nits */
+  hdr10plus_to_dovi_params (&m, NULL, HDR10PLUS_PEAK_MAXSCL, false, &dp);
+  assert (dp.avg_pq == hdr10plus_nits_to_pq12 (2.5));
+
+  /* 7. Duplicate T.35 ptype == 4 payloads in one SEI NALU: first valid ST 2094-40 wins */
+  {
+    uint8_t t1[128], t2[128], rbsp[320], nalu[400];
+    size_t l1 = build_t35_full (t1, 0x0001u, 1, false, false, 11000, 11000, 11000, 1100, 11000);
+    size_t l2 = build_t35_full (t2, 0x0001u, 1, false, false, 33000, 33000, 33000, 3300, 33000);
+    size_t p = 0;
+    rbsp[p++] = 4; rbsp[p++] = (uint8_t) l1; memcpy (rbsp + p, t1, l1); p += l1;
+    rbsp[p++] = 4; rbsp[p++] = (uint8_t) l2; memcpy (rbsp + p, t2, l2); p += l2;
+    rbsp[p++] = 0x80;
+    nalu[0] = (39u << 1); nalu[1] = 0x01;
+    size_t esc = escape_annexb (rbsp, p, nalu + 2);
+    Hdr10PlusMeta parsed;
+    assert (hdr10plus_parse_sei_nalu (nalu, 2 + esc, &parsed, NULL));
+    assert (parsed.maxscl[0] == 11000 && parsed.average_maxrgb == 1100);
+  }
+
+  /* 8. Case-insensitive peak source parsing & safe fallback */
+  assert (hdr10plus_peak_source_from_str ("AUTO") == HDR10PLUS_PEAK_AUTO);
+  assert (hdr10plus_peak_source_from_str ("MaxSCL") == HDR10PLUS_PEAK_MAXSCL);
+  assert (hdr10plus_peak_source_from_str ("HISTOGRAM") == HDR10PLUS_PEAK_HISTOGRAM);
+  assert (hdr10plus_peak_source_from_str ("Histogram99") == HDR10PLUS_PEAK_HISTOGRAM99);
+  assert (hdr10plus_peak_source_from_str ("hist99") == HDR10PLUS_PEAK_HISTOGRAM99);
+  assert (hdr10plus_peak_source_from_str ("LUMA") == HDR10PLUS_PEAK_MAXSCL_LUMA);
+  assert (hdr10plus_peak_source_from_str ("MaxSCL-Luma") == HDR10PLUS_PEAK_MAXSCL_LUMA);
+  assert (hdr10plus_peak_source_from_str ("") == HDR10PLUS_PEAK_AUTO);
+  assert (hdr10plus_peak_source_from_str (NULL) == HDR10PLUS_PEAK_AUTO);
+  assert (hdr10plus_peak_source_from_str ("bogus") == HDR10PLUS_PEAK_AUTO);
+
+  printf ("PASS: test_peak_heuristics_and_edge_cases\n");
+}
+
 int
 main (int argc, char ** argv)
 {
@@ -487,6 +602,7 @@ main (int argc, char ** argv)
   test_multiwindow_and_oriented_code_3 ();
   test_clamping_and_buffer_bounds ();
   test_malformed_and_fuzz ();
+  test_peak_heuristics_and_edge_cases ();
   printf ("ALL C UNIT & FUZZ TESTS PASSED\n");
   return 0;
 }

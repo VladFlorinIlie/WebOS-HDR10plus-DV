@@ -94,7 +94,15 @@ bw_put_ue (BitWriter * w, uint64_t val)
 static void
 bw_put_se (BitWriter * w, int64_t val)
 {
-  uint64_t mapped = (val <= 0) ? (uint64_t) (-2 * val) : (uint64_t) (2 * val - 1);
+  uint64_t mapped;
+
+  if (val <= 0) {
+    /* Compute |val| in unsigned arithmetic to avoid signed overflow UB on INT64_MIN. */
+    uint64_t mag = (val == 0) ? 0u : ((uint64_t) (-(val + 1)) + 1u);
+    mapped = mag << 1;
+  } else {
+    mapped = ((uint64_t) val << 1) - 1u;
+  }
   bw_put_ue (w, mapped);
 }
 
@@ -182,6 +190,8 @@ hdr10plus_parse_t35 (const uint8_t * data, size_t size, Hdr10PlusMeta * out)
   if (atsd_flag) {
     unsigned rows = br_read (&r, 5);
     unsigned cols = br_read (&r, 5);
+    if (r.overflow)
+      return false;
     br_skip (&r, (size_t) rows * (size_t) cols * 4u);
   }
 
@@ -229,6 +239,8 @@ hdr10plus_parse_t35 (const uint8_t * data, size_t size, Hdr10PlusMeta * out)
     if (md_flag) {
       unsigned rows = br_read (&r, 5);
       unsigned cols = br_read (&r, 5);
+      if (r.overflow)
+        return false;
       br_skip (&r, (size_t) rows * (size_t) cols * 4u);
     }
     if (!r.overflow && r.pos < r.bit_len) {
@@ -332,7 +344,9 @@ hdr10plus_parse_sei_nalu (const uint8_t * nalu, size_t nalu_size,
     if (psize > rbsp_len - pos)
       break;
 
-    if (ptype == 4u && hdr10plus_out) {
+    if (ptype == 4u && hdr10plus_out && !found_hdr10plus) {
+      /* Keep the first valid ST 2094-40 payload in the SEI NAL unit (subsequent
+       * T.35 payloads may be non-HDR10+ data or duplicate vendor messages). */
       Hdr10PlusMeta parsed;
       if (hdr10plus_parse_t35 (rbsp + pos, psize, &parsed)) {
         *hdr10plus_out = parsed;
@@ -372,7 +386,10 @@ peak_nits_from_meta (const Hdr10PlusMeta * m, Hdr10PlusPeakSource src)
 {
   uint32_t maxscl_max = m->maxscl[0];
   uint32_t hist_max = 0;
-  uint32_t hist_last = 0;
+  uint32_t hist99 = 0;
+  bool has_exact_99 = false;
+  uint8_t best_pct_le99 = 0;
+  bool has_le99 = false;
   unsigned i;
 
   if (m->maxscl[1] > maxscl_max)
@@ -380,21 +397,42 @@ peak_nits_from_meta (const Hdr10PlusMeta * m, Hdr10PlusPeakSource src)
   if (m->maxscl[2] > maxscl_max)
     maxscl_max = m->maxscl[2];
 
+  /* Search distribution_maxrgb explicitly by percentage (do not assume sorted
+   * order or that the last element is the 99th percentile). */
   for (i = 0; i < m->num_dist_percentiles; i++) {
-    if (m->dist[i].percentile > hist_max)
-      hist_max = m->dist[i].percentile;
+    uint8_t pct = m->dist[i].percentage;
+    uint32_t val = m->dist[i].percentile;
+
+    if (val > hist_max)
+      hist_max = val;
+
+    if (pct == 99u) {
+      if (!has_exact_99 || val > hist99) {
+        hist99 = val;
+        has_exact_99 = true;
+      }
+    } else if (!has_exact_99 && pct < 99u) {
+      if (!has_le99 || pct > best_pct_le99 || (pct == best_pct_le99 && val > hist99)) {
+        best_pct_le99 = pct;
+        hist99 = val;
+        has_le99 = true;
+      }
+    }
   }
-  if (m->num_dist_percentiles > 0)
-    hist_last = m->dist[m->num_dist_percentiles - 1].percentile;
 
   switch (src) {
     case HDR10PLUS_PEAK_MAXSCL:
-      return (double) maxscl_max / 10.0;
+      return (double) (maxscl_max ? maxscl_max : hist_max) / 10.0;
     case HDR10PLUS_PEAK_HISTOGRAM:
       return (double) (hist_max ? hist_max : maxscl_max) / 10.0;
     case HDR10PLUS_PEAK_HISTOGRAM99:
-      return (double) (hist_last ? hist_last : maxscl_max) / 10.0;
+      return (double) (hist99 ? hist99 : maxscl_max) / 10.0;
     case HDR10PLUS_PEAK_MAXSCL_LUMA: {
+      /* Note: BT.2020-weighting maxscl[0..2] combines independent per-channel
+       * peaks that may not come from the same pixel, so highly saturated
+       * highlights can under-report peak luminance. */
+      if (maxscl_max == 0)
+        return (double) hist_max / 10.0;
       double luma = 0.2627 * (double) m->maxscl[0]
           + 0.6780 * (double) m->maxscl[1]
           + 0.0593 * (double) m->maxscl[2];
@@ -402,9 +440,17 @@ peak_nits_from_meta (const Hdr10PlusMeta * m, Hdr10PlusPeakSource src)
     }
     case HDR10PLUS_PEAK_AUTO:
     default: {
-      /* Prefer histogram max if non-zero and >= maxscl, else max(maxscl, hist_max). */
-      uint32_t best = (hist_max > maxscl_max) ? hist_max : maxscl_max;
-      return (double) best / 10.0;
+      /* Prefer the 99th-percentile (or max) histogram entry when populated and
+       * coherent, clamped to <= maxscl_max when maxscl is present so corrupt
+       * histogram outliers cannot inflate max_pq. Fall back to maxscl_max if
+       * the histogram is empty or zero. */
+      uint32_t candidate = hist99 ? hist99 : hist_max;
+      if (candidate > 0) {
+        if (maxscl_max > 0 && candidate > maxscl_max)
+          candidate = maxscl_max;
+        return (double) candidate / 10.0;
+      }
+      return (double) maxscl_max / 10.0;
     }
   }
 }
@@ -422,14 +468,15 @@ hdr10plus_to_dovi_params (const Hdr10PlusMeta * meta,
   avg_nits = (double) meta->average_maxrgb / 10.0;
   max_nits = peak_nits_from_meta (meta, peak_source);
 
-  /* Match dovi_tool CMv2.9 L1 clamping (ETSI GS CCM 001):
+  /* Pass 0.1-nit double values directly to hdr10plus_nits_to_pq12 (preserving
+   * sub-nit ST 2094-40 precision in dark scenes) and apply CMv2.9 L1 clamping:
    *   min_pq in [0, 12]
    *   max_pq in [2081, 4095]   (2081 ~= 100 nits)
    *   avg_pq in [819, max_pq - 1]
    */
   min_pq = 0;
-  max_pq = hdr10plus_nits_to_pq12 (floor (max_nits + 0.5));
-  avg_pq = hdr10plus_nits_to_pq12 (floor (avg_nits + 0.5));
+  max_pq = hdr10plus_nits_to_pq12 (max_nits);
+  avg_pq = hdr10plus_nits_to_pq12 (avg_nits);
 
   if (max_pq < 2081u)
     max_pq = 2081u;
@@ -542,6 +589,10 @@ hdr10plus_encode_dovi_p81_nalu (const DoviP81Params * params,
 
   l6_max_dml = params->l6_max_dml ? params->l6_max_dml : 1000u;
   l6_min_dml = params->l6_min_dml ? params->l6_min_dml : 1u;
+  if (l6_max_dml > 10000u)
+    l6_max_dml = 10000u;
+  if (l6_min_dml > 10000u)
+    l6_min_dml = 10000u;
   src_min_pq = params->source_min_pq;
   src_max_pq = params->source_max_pq;
   derive_source_pq_from_l6 (l6_max_dml, l6_min_dml, &src_min_pq, &src_max_pq);
@@ -640,13 +691,13 @@ hdr10plus_encode_dovi_p81_nalu (const DoviP81Params * params,
   bw_put (&w, params->l5_bottom & 0x1FFFu, 13);
   bw_put (&w, 0u, 4);
 
-  /* Level 6 (8 bytes = 64 bits: 4x16b) */
+  /* Level 6 (8 bytes = 64 bits: 4x16b, each <= 10000 per ETSI GS CCM 001) */
   bw_put_ue (&w, 8u);
   bw_put (&w, 6u, 8);
   bw_put (&w, l6_max_dml, 16);
   bw_put (&w, l6_min_dml, 16);
-  bw_put (&w, params->l6_max_cll, 16);
-  bw_put (&w, params->l6_max_fall, 16);
+  bw_put (&w, params->l6_max_cll > 10000u ? 10000u : params->l6_max_cll, 16);
+  bw_put (&w, params->l6_max_fall > 10000u ? 10000u : params->l6_max_fall, 16);
 
   bw_align (&w);
   if (w.overflow)
@@ -660,7 +711,9 @@ hdr10plus_encode_dovi_p81_nalu (const DoviP81Params * params,
     return 0;
   rbsp_len = w.bit_pos / 8u;
 
-  /* Emit NAL header (0x7C 0x01 = HEVC UNSPEC62) + Annex-B escaped RBSP */
+  /* Emit NAL header (0x7C 0x01 = HEVC UNSPEC62) + Annex-B escaped RBSP.
+   * Both header bytes (0x7C, 0x01) are non-zero, so the trailing-zero run
+   * crossing the NAL header -> RBSP boundary is strictly 0 (and rbsp[0] is 0x19). */
   pos = 0;
   out[pos++] = 0x7Cu;
   out[pos++] = 0x01u;
@@ -681,18 +734,36 @@ hdr10plus_encode_dovi_p81_nalu (const DoviP81Params * params,
   return pos;
 }
 
+static bool
+ascii_streq_ci (const char * a, const char * b)
+{
+  while (*a && *b) {
+    unsigned char ca = (unsigned char) *a++;
+    unsigned char cb = (unsigned char) *b++;
+    if (ca >= 'A' && ca <= 'Z')
+      ca = (unsigned char) (ca + ('a' - 'A'));
+    if (cb >= 'A' && cb <= 'Z')
+      cb = (unsigned char) (cb + ('a' - 'A'));
+    if (ca != cb)
+      return false;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
 Hdr10PlusPeakSource
 hdr10plus_peak_source_from_str (const char * s)
 {
-  if (!s)
+  if (!s || !*s)
     return HDR10PLUS_PEAK_AUTO;
-  if (strcmp (s, "maxscl") == 0)
+  if (ascii_streq_ci (s, "auto"))
+    return HDR10PLUS_PEAK_AUTO;
+  if (ascii_streq_ci (s, "maxscl"))
     return HDR10PLUS_PEAK_MAXSCL;
-  if (strcmp (s, "histogram") == 0)
+  if (ascii_streq_ci (s, "histogram"))
     return HDR10PLUS_PEAK_HISTOGRAM;
-  if (strcmp (s, "histogram99") == 0)
+  if (ascii_streq_ci (s, "histogram99") || ascii_streq_ci (s, "hist99"))
     return HDR10PLUS_PEAK_HISTOGRAM99;
-  if (strcmp (s, "luma") == 0 || strcmp (s, "maxscl-luma") == 0)
+  if (ascii_streq_ci (s, "luma") || ascii_streq_ci (s, "maxscl-luma"))
     return HDR10PLUS_PEAK_MAXSCL_LUMA;
   return HDR10PLUS_PEAK_AUTO;
 }

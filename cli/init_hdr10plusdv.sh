@@ -172,9 +172,10 @@ hdr_watcher_stop() {
 }
 
 hdr_scan_and_bind() {
-  mkdir -p "$HDR_RUN"
-  chmod 755 "$HDR_RUN"
-  # Ensure plugin log is writable by non-root media pipeline workers.
+  mkdir -p "$HDR_RUN" || { hdr_log "ERROR: cannot create $HDR_RUN"; return 1; }
+  chmod 755 "$HDR_RUN" 2>/dev/null || true
+  # Ensure plugin log is a regular file writable by non-root media pipeline workers.
+  [ -L "$HDR_PLUGIN_LOG" ] && rm -f "$HDR_PLUGIN_LOG"
   touch "$HDR_PLUGIN_LOG" 2>/dev/null && chmod 666 "$HDR_PLUGIN_LOG" 2>/dev/null || true
 
   if [ ! -s "$HDR_SO" ]; then
@@ -255,7 +256,12 @@ hdr_scan_and_bind() {
   if [ "$(hdr_bound "$REG")" = 1 ]; then
     umount "$REG" 2>/dev/null || umount -l "$REG" 2>/dev/null || true
   fi
-  mv -f "$HDR_REG_NEW" "$HDR_REG_LIVE"
+  if ! mv -f "$HDR_REG_NEW" "$HDR_REG_LIVE" 2>>"$HDR_BOOT_LOG"; then
+    hdr_log "ERROR: failed to move $HDR_REG_NEW to $HDR_REG_LIVE"
+    rm -f "$HDR_REG_NEW"
+    [ -f "$DTS_REG_LIVE" ] && mount -n --bind "$DTS_REG_LIVE" "$REG" 2>/dev/null || true
+    return 1
+  fi
   if ! mount -n --bind "$HDR_REG_LIVE" "$REG" 2>>"$HDR_BOOT_LOG"; then
     hdr_log "ERROR: failed to bind-mount $HDR_REG_LIVE over $REG"
     # If dts25 was active, restore its registry bind immediately.
@@ -381,7 +387,7 @@ if [ "${HDR_CHECK:-0}" = 1 ]; then
   hdr_detect_dts25
   gst_ver=$(hdr_gst_version)
   loader=""
-  [ -e /lib/ld-linux.so.3 ] && loader=/lib/ld-linux.so.3
+  [ -e "$HDR_LOADER" ] && loader="$HDR_LOADER"
   echo "LOADER=$loader"
   echo "GST_VERSION=$gst_ver"
   echo "PLUGIN_STAGED=$([ -s "$HDR_SO" ] && echo 1 || echo 0)"
@@ -458,8 +464,8 @@ fi
 hdr_hb_permission
 
 # ABI check: require 32-bit ARM soft-float userspace + GStreamer 1.24.x
-if [ ! -e /lib/ld-linux.so.3 ]; then
-  hdr_log "REFUSED: /lib/ld-linux.so.3 missing (not armel soft-float)"
+if [ ! -e "$HDR_LOADER" ]; then
+  hdr_log "REFUSED: $HDR_LOADER missing (not armel soft-float)"
   echo "REFUSED=abi"
   echo "REASON=TV userspace is not 32-bit ARM soft-float"
   exit 1

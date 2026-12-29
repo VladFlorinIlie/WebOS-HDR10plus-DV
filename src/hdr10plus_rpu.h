@@ -26,10 +26,10 @@ extern "C" {
 #define HDR10PLUS_MAX_RPU_BYTES        256
 
 typedef enum {
-  HDR10PLUS_PEAK_AUTO = 0,          /* Max of MaxSCL and Histogram (safest default) */
+  HDR10PLUS_PEAK_AUTO = 0,          /* Valid 99%/max histogram clamped to MaxSCL when present */
   HDR10PLUS_PEAK_MAXSCL = 1,        /* Max of maxscl[0..2] */
   HDR10PLUS_PEAK_HISTOGRAM = 2,     /* Max percentile in distribution_maxrgb */
-  HDR10PLUS_PEAK_HISTOGRAM99 = 3,   /* Last percentile (typically 99.98%) */
+  HDR10PLUS_PEAK_HISTOGRAM99 = 3,   /* Explicit 99% entry (or highest <= 99%) in distribution_maxrgb */
   HDR10PLUS_PEAK_MAXSCL_LUMA = 4    /* BT.2020 luminance weighted from maxscl[R,G,B] */
 } Hdr10PlusPeakSource;
 

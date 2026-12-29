@@ -17,7 +17,11 @@ PEAK=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apphdr) APPHDR=1 ;;
-    --peak)   shift; PEAK="$1" ;;
+    --peak)
+      [ $# -ge 2 ] || { echo "ERROR: --peak requires a value" >&2; exit 1; }
+      shift
+      PEAK="$1"
+      ;;
     --help|-h)
       echo "Usage: sh install.sh [--apphdr] [--peak auto|maxscl|histogram|histogram99|luma]"
       exit 0

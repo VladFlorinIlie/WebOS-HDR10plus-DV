@@ -355,8 +355,10 @@ test_late_sei_and_seek_flush (void)
   gst_bin_remove (GST_BIN (bin), conv);
   gst_object_unref (bin);
 
+  static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE ("testsink",
+      GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS ("video/x-h265"));
   GstPad *src = gst_pad_new ("testsrc", GST_PAD_SRC);
-  GstPad *sink = gst_pad_new ("testsink", GST_PAD_SINK);
+  GstPad *sink = gst_pad_new_from_static_template (&sink_tmpl, "testsink");
   gst_pad_set_chain_function (sink, sink_chain_noop);
   GstPad *conv_sink = gst_element_get_static_pad (conv, "sink");
   GstPad *conv_src = gst_element_get_static_pad (conv, "src");
@@ -399,9 +401,17 @@ test_late_sei_and_seek_flush (void)
   gst_pad_push_event (src, gst_event_new_segment (&seg));
   assert (gst_pad_push (src, make_au_buffer (TRUE, FALSE, FALSE, 0, 0)) == GST_FLOW_OK);
   assert (gst_pad_push (src, make_au_buffer (TRUE, TRUE, FALSE, 22000, 2600)) == GST_FLOW_OK);
+  assert (cap.buffers == 6 && cap.total_rpus == 6);
+
+  /* Mid-stream caps switch to 8-bit SDR (profile=main): must drop to passthrough, no new RPU */
+  GstCaps *sdr_caps = gst_caps_from_string (
+      "video/x-h265, parsed=true, stream-format=byte-stream, alignment=au, profile=main");
+  gst_pad_push_event (src, gst_event_new_caps (sdr_caps));
+  gst_caps_unref (sdr_caps);
+  assert (gst_pad_push (src, make_au_buffer (TRUE, FALSE, FALSE, 0, 0)) == GST_FLOW_OK);
   gst_pad_push_event (src, gst_event_new_eos ());
 
-  assert (cap.buffers == 6 && cap.total_rpus == 6);
+  assert (cap.buffers == 7 && cap.total_rpus == 6 && !cap.dovi);
 
   gst_element_set_state (conv, GST_STATE_NULL);
   gst_object_unref (conv_sink);
@@ -409,7 +419,7 @@ test_late_sei_and_seek_flush (void)
   gst_object_unref (src);
   gst_object_unref (sink);
   gst_object_unref (conv);
-  printf ("PASS: late-sei + cached-rpu + seek-flush (frames=6, rpus=6)\n");
+  printf ("PASS: late-sei + cached-rpu + seek-flush + midstream-caps (frames=7, rpus=6)\n");
 }
 
 static void
