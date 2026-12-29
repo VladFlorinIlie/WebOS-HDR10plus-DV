@@ -1,0 +1,39 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1,
+    "prevUrl": null,
+    "nextUrl": null
+  },
+  "packages": [
+    {
+      "id": "io.github.hdr10plusdv",
+      "title": "HDR10+ to DV",
+      "iconUri": "https://raw.githubusercontent.com/VladFlorinIlie/WebOS-HDR10plus-DV/v1.0.5/app/icon.png",
+      "manifestUrl": "https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV/releases/download/v1.0.5/io.github.hdr10plusdv.manifest.json",
+      "manifest": {
+        "id": "io.github.hdr10plusdv",
+        "version": "1.0.5",
+        "type": "web",
+        "title": "HDR10+ to DV",
+        "appDescription": "On-the-fly HDR10+ (SMPTE ST 2094-40) to Dolby Vision Profile 8.1 converter for rooted LG webOS 25 & 26 TVs. Never modifies LG firmware or flash files. Requires root and the Homebrew Channel.",
+        "iconUri": "https://raw.githubusercontent.com/VladFlorinIlie/WebOS-HDR10plus-DV/v1.0.5/app/icon.png",
+        "sourceUrl": "https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV",
+        "rootRequired": true,
+        "ipkUrl": "https://github.com/VladFlorinIlie/WebOS-HDR10plus-DV/releases/download/v1.0.5/io.github.hdr10plusdv_1.0.5_all.ipk",
+        "ipkSize": 29680,
+        "ipkHash": {
+          "sha256": "39ab8458409b6b21ac8ff0656c93748a4a28a8253c410c90db9aae86df04c8ff"
+        }
+      },
+      "pool": "main",
+      "category": "multimedia",
+      "requirements": {
+        "webosRelease": ">=10.0"
+      },
+      "shortDescription": "On-the-fly HDR10+ to Dolby Vision P8.1 on rooted LG webOS 25/26 TVs"
+    }
+  ]
+}
