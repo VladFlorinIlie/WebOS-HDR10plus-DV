@@ -9,12 +9,18 @@ const assert = require("node:assert/strict");
 const Module = require("node:module");
 const path = require("node:path");
 
-function loadServiceWithMock(execHandler) {
+function loadServiceWithMock(execHandler, opts) {
+  opts = opts || {};
   const registered = {};
   const calls = [];
+  const directExecCalls = [];
+  let capturedKeepAlive = null;
 
   class FakeService {
-    constructor(name) { this.name = name; }
+    constructor(name, activityManager) {
+      this.name = name;
+      capturedKeepAlive = activityManager;
+    }
     register(cmd, fn) { registered[cmd] = fn; }
     call(uri, payload, cb) {
       calls.push({ uri, payload });
@@ -23,28 +29,57 @@ function loadServiceWithMock(execHandler) {
     }
   }
 
+  const fakeChildProcess = {
+    execFile(file, args, execOpts, cb) {
+      directExecCalls.push({ file, args, execOpts });
+      const res = opts.directExecHandler
+        ? opts.directExecHandler(file, args, execOpts)
+        : { err: null, stdout: "", stderr: "" };
+      setImmediate(() => cb(res.err || null, res.stdout || "", res.stderr || ""));
+    }
+  };
+
   const servicePath = path.resolve(__dirname, "../app/service/service.js");
   delete require.cache[servicePath];
 
   const origLoad = Module._load;
+  const origGetuid = process.getuid;
+  if (typeof opts.uid === "number") {
+    process.getuid = () => opts.uid;
+  }
   Module._load = function (req, parent, isMain) {
     if (req === "webos-service") return FakeService;
+    if (req === "child_process" && opts.directExecHandler) return fakeChildProcess;
     return origLoad.call(this, req, parent, isMain);
   };
   try {
     require(servicePath);
   } finally {
     Module._load = origLoad;
+    process.getuid = origGetuid;
   }
 
   function invoke(cmd, payload = {}) {
     return new Promise((resolve) => {
       assert.ok(registered[cmd], `Command ${cmd} not registered`);
-      registered[cmd]({ payload, respond: resolve });
+      const prevUid = process.getuid;
+      if (typeof opts.uid === "number") process.getuid = () => opts.uid;
+      try {
+        registered[cmd]({
+          payload,
+          respond: (out) => {
+            process.getuid = prevUid;
+            resolve(out);
+          }
+        });
+      } catch (e) {
+        process.getuid = prevUid;
+        throw e;
+      }
     });
   }
 
-  return { invoke, calls, registered };
+  return { invoke, calls, directExecCalls, registered, keepAlive: capturedKeepAlive };
 }
 
 test("status parses TV identity, plugin state, and DTS Enabler coexistence", async () => {
@@ -137,4 +172,44 @@ test("enable, disable, uninstall, setPaused, setAppHdr, and logs work cleanly", 
   assert.equal((await invoke("setPaused", { paused: true })).paused, true);
   assert.equal((await invoke("setAppHdr", { enabled: true })).enabled, true);
   assert.match((await invoke("logs")).log, /HDR10\+ -> DV P8\.1 active/);
+});
+
+test("service passes local KeepAlive activity manager to webos-service", () => {
+  const { keepAlive } = loadServiceWithMock(() => ({ returnValue: true, stdoutString: "" }));
+  assert.ok(keepAlive && typeof keepAlive.create === "function");
+  assert.equal(typeof keepAlive.adopt, "function");
+  assert.equal(typeof keepAlive.complete, "function");
+  let created = null;
+  keepAlive.create({}, (res) => { created = res; });
+  assert.deepEqual(created, { returnValue: true });
+  let adopted = null;
+  keepAlive.adopt({}, (res) => { adopted = res; });
+  assert.deepEqual(adopted, { payload: { returnValue: true } });
+  let completed = null;
+  keepAlive.complete({}, (res) => { completed = res; });
+  keepAlive.complete({}, (res) => { completed = res; });
+  assert.deepEqual(completed, { returnValue: true });
+});
+
+test("elevated service (uid 0) executes /bin/sh directly without calling hbchannel", async () => {
+  const { invoke, calls, directExecCalls } = loadServiceWithMock(
+    () => { throw new Error("should not call hbchannel when uid === 0"); },
+    {
+      uid: 0,
+      directExecHandler: () => ({
+        err: null,
+        stdout: "MODEL=OLED65C5PUA\nWEBOS=11.2.0\nREGISTERED=1\n",
+        stderr: ""
+      })
+    }
+  );
+
+  const res = await invoke("status");
+  assert.equal(res.returnValue, true);
+  assert.equal(res.model, "OLED65C5PUA");
+  assert.equal(res.registered, true);
+  assert.equal(calls.length, 0);
+  assert.equal(directExecCalls.length, 1);
+  assert.equal(directExecCalls[0].file, "/bin/sh");
+  assert.equal(directExecCalls[0].args[0], "-c");
 });

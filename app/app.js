@@ -4,7 +4,7 @@
 (function () {
   "use strict";
 
-  var SERVICE_URI = "luna://io.github.hdr10plusdv.service/";
+  var SERVICE_URI = "luna://io.github.hdr10plusdv.service";
   var state = {
     registered: false,
     paused: false,
@@ -21,7 +21,7 @@
     el.className = isErr ? "toast err" : "toast";
   }
 
-  function callService(method, params, cb) {
+  function callServiceOnce(method, params, cb) {
     if (typeof window.webOS === "undefined" || !window.webOS.service) {
       if (typeof window.PalmServiceBridge !== "undefined") {
         var bridge = new window.PalmServiceBridge();
@@ -30,7 +30,7 @@
           try { res = JSON.parse(raw); } catch (e) { res = { returnValue: false, errorText: String(raw) }; }
           cb(res);
         };
-        bridge.call(SERVICE_URI + method, JSON.stringify(params || {}));
+        bridge.call(SERVICE_URI + "/" + method, JSON.stringify(params || {}));
         return;
       }
       cb({ returnValue: false, errorText: "webOS service bridge unavailable (run on TV)" });
@@ -41,6 +41,16 @@
       parameters: params || {},
       onSuccess: function (res) { cb(res); },
       onFailure: function (res) { cb(res || { returnValue: false, errorText: "Service call failed" }); }
+    });
+  }
+
+  function callService(method, params, cb, retried) {
+    callServiceOnce(method, params, function (res) {
+      if (!retried && res && res.returnValue === false && /^Message not processed/.test(res.errorText || "")) {
+        setTimeout(function () { callService(method, params, cb, true); }, 250);
+        return;
+      }
+      cb(res);
     });
   }
 
@@ -107,15 +117,15 @@
   function refreshAll() {
     callService("status", {}, function (res) {
       if (!res || res.returnValue === false) {
-        setToast("Error: " + (res && res.errorText ? res.errorText : "Denied method call — on webOS 26 run the Homebrew permission command once via SSH"), true);
+        setToast("Error: " + (res && res.errorText ? res.errorText : "Service call failed — reinstall with root enabled in Glasshouse"), true);
         return;
       }
       renderStatus(res);
-    });
-    callService("logs", {}, function (res) {
-      if (res && res.returnValue !== false) {
-        $("log-box").textContent = res.log || "(no log output)";
-      }
+      callService("logs", {}, function (logRes) {
+        if (logRes && logRes.returnValue !== false) {
+          $("log-box").textContent = logRes.log || "(no log output)";
+        }
+      });
     });
   }
 

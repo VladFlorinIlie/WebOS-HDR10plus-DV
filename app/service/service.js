@@ -5,7 +5,45 @@
 "use strict";
 
 var Service = require("webos-service");
-var service = new Service("io.github.hdr10plusdv.service");
+var childProcess = require("child_process");
+
+/* webos-service calls LG's activitymanager by default and exits 5s after the
+ * last call; on webOS 25/26 that causes "Message not processed." when the
+ * service is unprivileged or during cold-start/shutdown races. Manage our own
+ * call counter with a 30s idle timeout, matching Homebrew Channel & DTS Enabler. */
+var IDLE_EXIT_MS = 30000;
+function KeepAlive(idleMs, exitFn) {
+  this.calls = 0;
+  this.timer = null;
+  this.idleMs = idleMs;
+  this.exit = exitFn;
+  this.idle();
+}
+KeepAlive.prototype.idle = function () {
+  var self = this;
+  clearTimeout(this.timer);
+  this.timer = setTimeout(function () {
+    if (self.calls === 0) { self.exit(); } else { self.idle(); }
+  }, this.idleMs);
+  if (this.timer && this.timer.unref) { this.timer.unref(); }
+};
+KeepAlive.prototype.create = function (spec, callback) {
+  this.calls++;
+  if (callback) { callback({ returnValue: true }); }
+};
+KeepAlive.prototype.adopt = function (activity, callback) {
+  this.calls++;
+  if (callback) { callback({ payload: { returnValue: true } }); }
+};
+KeepAlive.prototype.complete = function (activity, callback) {
+  if (--this.calls <= 0) { this.calls = 0; this.idle(); }
+  if (callback) { callback({ returnValue: true }); }
+};
+
+var service = new Service(
+  "io.github.hdr10plusdv.service",
+  new KeepAlive(IDLE_EXIT_MS, function () { process.exit(0); })
+);
 
 var HBC_EXEC = "luna://org.webosbrew.hbchannel.service/exec";
 var APP_ID = "io.github.hdr10plusdv";
@@ -20,7 +58,40 @@ var APPBASE_SH = [
   'done'
 ].join("\n");
 
+function isRootProcess() {
+  try {
+    return typeof process.getuid === "function" && process.getuid() === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
 function rootExec(command, retried) {
+  if (isRootProcess()) {
+    /* When elevated by Glasshouse or Homebrew Channel (uid 0), run /bin/sh
+     * directly without hopping through hbchannel.service/exec. */
+    return new Promise(function (resolve) {
+      var env = {};
+      var k;
+      for (k in process.env) {
+        if (Object.prototype.hasOwnProperty.call(process.env, k) && k !== "LD_PRELOAD") {
+          env[k] = process.env[k];
+        }
+      }
+      childProcess.execFile(
+        "/bin/sh",
+        ["-c", "unset LD_PRELOAD\n" + command],
+        { env: env, maxBuffer: 2 * 1024 * 1024, timeout: 60000 },
+        function (err, stdout, stderr) {
+          resolve({
+            stdout: String(stdout || ""),
+            stderr: String(stderr || ""),
+            ok: !err
+          });
+        }
+      );
+    });
+  }
   return new Promise(function (resolve, reject) {
     service.call(HBC_EXEC, { command: "unset LD_PRELOAD\n" + command }, function (msg) {
       var p = (msg && msg.payload) ? msg.payload : {};
@@ -33,7 +104,7 @@ function rootExec(command, retried) {
           rootExec(command, true).then(resolve, reject);
           return;
         }
-        reject(new Error(p.errorText || "Homebrew Channel exec failed (is TV rooted and permission granted?)"));
+        reject(new Error(p.errorText || "Homebrew Channel exec failed (elevate this service in Glasshouse or grant permission)"));
         return;
       }
       resolve({ stdout: out, stderr: err, ok: p.returnValue !== false });
